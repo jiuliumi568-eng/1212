@@ -1,0 +1,11 @@
+{
+  "name": "Remix Remix Remix Remix Remix Remix Remix Remix Remix Remix Remix Remix Remix Remix Remix Remix S5 FieldSurvey",
+  "description": "トリンブルS5（Trimble S5）対応のAndroid向けロボティックトータルステーション測量アプリ。既知点・後方交会設置、放射観測、杭打ち誘導、SIMA/CSV入出力に対応。",
+  "requestFramePermissions": [
+    "geolocation",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

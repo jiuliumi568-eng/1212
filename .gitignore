@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+dev-dist/
+coverage/
+.aistudio/
+public/assets/aistudio/
+android/.gradle/
+android/app/build/
+android/local.properties
+.DS_Store
+*.log
+.env*
+!.env.example
