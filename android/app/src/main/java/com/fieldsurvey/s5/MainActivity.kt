@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var lastTxAtMs: Long = 0L
     private var ftEventCollectorJob: Job? = null
     private var ftJoystickJob: Job? = null
+    private var ftObserveJob: Job? = null
     @Volatile
     private var ftJoystickDir: Int = Int.MIN_VALUE
     @Volatile
@@ -754,7 +755,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         @JavascriptInterface
         fun ftConnectObserve(requestId: String, withDistance: Boolean) {
-            lifecycleScope.launch {
+            ftObserveJob?.cancel()
+            ftObserveJob = lifecycleScope.launch {
                 val reqQuoted = JSONObject.quote(requestId)
                 runCatching {
                     ftConnectTransport.observe(withDistance)
@@ -902,6 +904,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         @JavascriptInterface
         fun ftConnectStopObserve() {
+            ftObserveJob?.cancel()
+            ftObserveJob = null
             lifecycleScope.launch {
                 runCatching { ftConnectTransport.stopObserve() }
             }

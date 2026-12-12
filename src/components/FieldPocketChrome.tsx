@@ -191,7 +191,7 @@ export const TargetPrismModal: React.FC<TargetPrismModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col"
+        className="w-full sm:max-w-sm md:max-w-xl rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col"
       >
         <div className="bg-[#FEF9C3] text-slate-950 border-b-2 border-[#CA8A04] px-4 py-3 flex items-center justify-between shrink-0">
           <div>
@@ -901,6 +901,39 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
     }
   };
 
+  const [remoteLayout, setRemoteLayout] = useState<'phone' | 'tablet-portrait' | 'tablet-landscape'>(() => {
+    if (typeof window === 'undefined') return 'phone';
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (w >= 600 && h >= 460) {
+      return w >= h ? 'tablet-landscape' : 'tablet-portrait';
+    }
+    return 'phone';
+  });
+
+  useEffect(() => {
+    const updateLayout = () => {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      if (w >= 600 && h >= 460) {
+        setRemoteLayout(w >= h ? 'tablet-landscape' : 'tablet-portrait');
+      } else {
+        setRemoteLayout('phone');
+      }
+    };
+    updateLayout();
+    window.addEventListener('resize', updateLayout);
+    window.addEventListener('orientationchange', updateLayout);
+    return () => {
+      window.removeEventListener('resize', updateLayout);
+      window.removeEventListener('orientationchange', updateLayout);
+    };
+  }, [modal]);
+
+  const isTabletRemote = remoteLayout !== 'phone';
+  const isTabletLandscape = remoteLayout === 'tablet-landscape';
+  const isTabletPortrait = remoteLayout === 'tablet-portrait';
+
   const toggleInvertVa = () => {
     setInvertVa((prev) => {
       const next = !prev;
@@ -1158,8 +1191,9 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
       {/* Trimble Yellow Instrument 6-Icon Hardware Bottom Bar */}
       <div
         aria-label="TS機器コントロールバー"
-        className="bg-white text-slate-950 border-t-[3px] border-[#EAB308] px-1.5 py-1 grid grid-cols-6 gap-1 items-center shrink-0 select-none pb-safe"
+        className="bg-white text-slate-950 border-t-[3px] border-[#EAB308] px-1.5 md:px-6 py-1 shrink-0 select-none pb-safe"
       >
+        <div className="grid grid-cols-6 gap-1 md:gap-2 items-center md:max-w-5xl md:mx-auto">
         {/* 1. 観測設定 */}
         <button
           type="button"
@@ -1298,6 +1332,7 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             {telemetry.batteryPct}%
           </span>
         </div>
+        </div>
       </div>
 
       {/* Modal 1: Trimble Yellow Servo Remote Control (リモコン) */}
@@ -1308,7 +1343,11 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
           aria-label="リモコン"
         >
           {/* Remote Header */}
-          <div className="bg-white text-slate-950 border-b-2 border-[#EAB308] px-2 py-1 flex items-center justify-between gap-1 shrink-0">
+          <div
+            className={`bg-white text-slate-950 border-b-2 border-[#EAB308] flex items-center justify-between shrink-0 ${
+              isTabletRemote ? 'px-5 py-2 gap-2' : 'px-2 py-1 gap-1'
+            }`}
+          >
             <button
               type="button"
               onClick={() => {
@@ -1321,21 +1360,27 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   setModal(null);
                 }
               }}
-              className="h-7 px-2 rounded-md bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[11px] font-extrabold text-slate-950 flex items-center gap-0.5 shrink-0"
+              className={`rounded-md bg-slate-100 hover:bg-slate-200 border border-slate-300 font-extrabold text-slate-950 flex items-center shrink-0 ${
+                isTabletRemote ? 'h-9 px-3.5 text-sm gap-1.5 rounded-lg' : 'h-7 px-2 text-[11px] gap-0.5'
+              }`}
             >
               {compassOpen ? (
                 <>
-                  <ArrowLeft className="w-3 h-3 shrink-0" />
+                  <ArrowLeft className={isTabletRemote ? 'w-4 h-4 shrink-0' : 'w-3 h-3 shrink-0'} />
                   <span>戻る</span>
                 </>
               ) : (
                 <span>閉じる</span>
               )}
             </button>
-            <span className="text-xs font-extrabold text-slate-950 tracking-tight truncate">
+            <span
+              className={`font-extrabold text-slate-950 tracking-tight truncate ${
+                isTabletRemote ? 'text-base' : 'text-xs'
+              }`}
+            >
               {compassOpen ? 'コンパス旋回' : 'サーボリモコン'}
             </span>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className={`flex items-center shrink-0 ${isTabletRemote ? 'gap-2' : 'gap-1'}`}>
               <button
                 type="button"
                 onClick={() => {
@@ -1345,13 +1390,17 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   setCompassOpen((v) => !v);
                 }}
                 aria-label={compassOpen ? 'リモコンに戻る' : 'コンパス旋回'}
-                className={`h-7 px-1.5 rounded-md border text-[10.5px] font-extrabold flex items-center gap-0.5 transition-colors ${
+                className={`border font-extrabold flex items-center transition-colors ${
+                  isTabletRemote
+                    ? 'h-9 px-3.5 rounded-lg text-sm gap-1.5'
+                    : 'h-7 px-1.5 rounded-md text-[10.5px] gap-0.5'
+                } ${
                   compassOpen
                     ? 'bg-sky-600 border-sky-700 text-white'
                     : 'bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-900'
                 }`}
               >
-                <Compass className="w-3 h-3 shrink-0" />
+                <Compass className={isTabletRemote ? 'w-4 h-4 shrink-0' : 'w-3 h-3 shrink-0'} />
                 <span className="whitespace-nowrap">{compassOpen ? 'リモコン' : '方位'}</span>
               </button>
               <button
@@ -1360,9 +1409,13 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   onUiClick?.();
                   onChangeFace();
                 }}
-                className="h-7 px-1.5 rounded-md bg-[#FEF08A] hover:bg-[#FDE047] border border-[#B45309] text-[11px] font-mono font-extrabold text-slate-950 flex items-center gap-0.5"
+                className={`bg-[#FEF08A] hover:bg-[#FDE047] border border-[#B45309] font-mono font-extrabold text-slate-950 flex items-center ${
+                  isTabletRemote
+                    ? 'h-9 px-3.5 rounded-lg text-sm gap-1.5'
+                    : 'h-7 px-1.5 rounded-md text-[11px] gap-0.5'
+                }`}
               >
-                <RefreshCw className="w-3 h-3" />
+                <RefreshCw className={isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} />
                 <span>F{telemetry.face}</span>
               </button>
             </div>
@@ -1370,38 +1423,162 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
 
           {/* Top Pinned Angle + Distance + Measurement Record Status Box (always visible above slew dial) */}
           {!compassOpen && (
-            <div className="px-2.5 pt-1.5 pb-0.5 bg-[#F6F5F0] shrink-0">
-              <div className="w-full max-w-sm mx-auto rounded-xl border-2 border-slate-500 bg-white overflow-hidden font-mono tabular-nums shadow-sm">
-                <div className="grid grid-cols-2 border-b border-slate-300 divide-x divide-slate-300">
-                  <div className="px-2.5 py-1 flex items-center justify-between gap-1">
-                    <span className="font-sans text-xs font-extrabold text-slate-700">HA</span>
-                    <span className="text-[15px] sm:text-base font-black text-slate-950 tracking-tight">
-                      {formatDMS(normalizeRad(telemetry.haRad))}
-                    </span>
+            <div
+              className={`bg-[#F6F5F0] shrink-0 ${
+                isTabletLandscape
+                  ? 'px-6 pt-2.5 pb-1'
+                  : isTabletPortrait
+                  ? 'px-5 pt-3 pb-1.5'
+                  : 'px-2.5 pt-1.5 pb-0.5'
+              }`}
+            >
+              <div
+                className={`w-full mx-auto rounded-xl border-2 border-slate-500 bg-white overflow-hidden font-mono tabular-nums shadow-sm ${
+                  isTabletLandscape ? 'max-w-6xl' : isTabletPortrait ? 'max-w-3xl' : 'max-w-sm'
+                }`}
+              >
+                <div
+                  className={
+                    isTabletLandscape
+                      ? 'grid grid-cols-4 divide-x divide-slate-300 border-b-2 border-slate-300'
+                      : ''
+                  }
+                >
+                  <div
+                    className={
+                      isTabletLandscape
+                        ? 'contents'
+                        : 'grid grid-cols-2 border-b border-slate-300 divide-x divide-slate-300'
+                    }
+                  >
+                    <div
+                      className={`flex items-center justify-between gap-1 bg-white ${
+                        isTabletPortrait
+                          ? 'px-5 py-2.5'
+                          : isTabletLandscape
+                          ? 'px-4 py-2'
+                          : 'px-2.5 py-1'
+                      }`}
+                    >
+                      <span
+                        className={`font-sans font-extrabold text-slate-700 ${
+                          isTabletRemote ? 'text-sm' : 'text-xs'
+                        }`}
+                      >
+                        HA
+                      </span>
+                      <span
+                        className={`font-black text-slate-950 tracking-tight ${
+                          isTabletPortrait
+                            ? 'text-2xl'
+                            : isTabletLandscape
+                            ? 'text-lg lg:text-2xl'
+                            : 'text-[15px] sm:text-base'
+                        }`}
+                      >
+                        {formatDMS(normalizeRad(telemetry.haRad))}
+                      </span>
+                    </div>
+                    <div
+                      className={`flex items-center justify-between gap-1 bg-white ${
+                        isTabletPortrait
+                          ? 'px-5 py-2.5'
+                          : isTabletLandscape
+                          ? 'px-4 py-2'
+                          : 'px-2.5 py-1'
+                      }`}
+                    >
+                      <span
+                        className={`font-sans font-extrabold text-slate-700 ${
+                          isTabletRemote ? 'text-sm' : 'text-xs'
+                        }`}
+                      >
+                        VA
+                      </span>
+                      <span
+                        className={`font-black text-slate-950 tracking-tight ${
+                          isTabletPortrait
+                            ? 'text-2xl'
+                            : isTabletLandscape
+                            ? 'text-lg lg:text-2xl'
+                            : 'text-[15px] sm:text-base'
+                        }`}
+                      >
+                        {formatDMS(normalizeRad(telemetry.vaRad))}
+                      </span>
+                    </div>
                   </div>
-                  <div className="px-2.5 py-1 flex items-center justify-between gap-1">
-                    <span className="font-sans text-xs font-extrabold text-slate-700">VA</span>
-                    <span className="text-[15px] sm:text-base font-black text-slate-950 tracking-tight">
-                      {formatDMS(normalizeRad(telemetry.vaRad))}
-                    </span>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 border-b-2 border-slate-300 divide-x divide-slate-300 bg-sky-50/50">
-                  <div className="px-2.5 py-1 flex items-center justify-between gap-1">
-                    <span className="font-sans text-xs font-extrabold text-sky-900">SD</span>
-                    <span className="text-base sm:text-[17px] font-black text-sky-950 tracking-tight">
-                      {telemetry.sd > 0 ? `${telemetry.sd.toFixed(3)}m` : '---'}
-                    </span>
-                  </div>
-                  <div className="px-2.5 py-1 flex items-center justify-between gap-1">
-                    <span className="font-sans text-xs font-extrabold text-sky-900">HD</span>
-                    <span className="text-base sm:text-[17px] font-black text-sky-950 tracking-tight">
-                      {telemetry.hd > 0 ? `${telemetry.hd.toFixed(3)}m` : '---'}
-                    </span>
+                  <div
+                    className={
+                      isTabletLandscape
+                        ? 'contents'
+                        : 'grid grid-cols-2 border-b-2 border-slate-300 divide-x divide-slate-300 bg-sky-50/50'
+                    }
+                  >
+                    <div
+                      className={`flex items-center justify-between gap-1 bg-sky-50/50 ${
+                        isTabletPortrait
+                          ? 'px-5 py-2.5'
+                          : isTabletLandscape
+                          ? 'px-4 py-2'
+                          : 'px-2.5 py-1'
+                      }`}
+                    >
+                      <span
+                        className={`font-sans font-extrabold text-sky-900 ${
+                          isTabletRemote ? 'text-sm' : 'text-xs'
+                        }`}
+                      >
+                        SD
+                      </span>
+                      <span
+                        className={`font-black text-sky-950 tracking-tight ${
+                          isTabletPortrait
+                            ? 'text-2xl'
+                            : isTabletLandscape
+                            ? 'text-lg lg:text-2xl'
+                            : 'text-base sm:text-[17px]'
+                        }`}
+                      >
+                        {telemetry.sd > 0 ? `${telemetry.sd.toFixed(3)}m` : '---'}
+                      </span>
+                    </div>
+                    <div
+                      className={`flex items-center justify-between gap-1 bg-sky-50/50 ${
+                        isTabletPortrait
+                          ? 'px-5 py-2.5'
+                          : isTabletLandscape
+                          ? 'px-4 py-2'
+                          : 'px-2.5 py-1'
+                      }`}
+                    >
+                      <span
+                        className={`font-sans font-extrabold text-sky-900 ${
+                          isTabletRemote ? 'text-sm' : 'text-xs'
+                        }`}
+                      >
+                        HD
+                      </span>
+                      <span
+                        className={`font-black text-sky-950 tracking-tight ${
+                          isTabletPortrait
+                            ? 'text-2xl'
+                            : isTabletLandscape
+                            ? 'text-lg lg:text-2xl'
+                            : 'text-base sm:text-[17px]'
+                        }`}
+                      >
+                        {telemetry.hd > 0 ? `${telemetry.hd.toFixed(3)}m` : '---'}
+                      </span>
+                    </div>
                   </div>
                 </div>
                 <div
-                  className={`min-h-[28px] px-2.5 py-0.5 flex items-center justify-center text-center text-xs sm:text-[13px] font-sans font-extrabold leading-snug transition-colors overflow-hidden ${
+                  className={`px-3 flex items-center justify-center text-center font-sans font-extrabold leading-snug transition-colors overflow-hidden ${
+                    isTabletRemote
+                      ? 'min-h-[36px] py-1 text-sm'
+                      : 'min-h-[28px] py-0.5 text-xs sm:text-[13px]'
+                  } ${
                     telemetry.lastWarning || telemetry.lastMeasureError
                       ? 'bg-red-100 text-red-900'
                       : telemetry.isMeasuring
@@ -1442,20 +1619,54 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
           )}
 
           {/* Center Machined Encoder D-Pad / Compass Slew View */}
-          <div className="flex-1 min-h-0 flex flex-col items-center justify-start px-2.5 py-1 gap-1 overflow-y-auto overscroll-contain select-none">
-            {/* Live BT / S5 verification status readout (single compact row) */}
-            <div className="w-full max-w-sm h-6 flex flex-nowrap items-center justify-center gap-1 overflow-x-auto text-[9.5px] font-bold shrink-0">
+          <div
+            className={
+              compassOpen
+                ? `flex-1 min-h-0 flex flex-col items-center justify-start overflow-y-auto overscroll-contain select-none ${
+                    isTabletRemote ? 'px-6 py-4 gap-3' : 'px-2.5 py-1 gap-1'
+                  }`
+                : isTabletLandscape
+                ? 'flex-1 min-h-0 w-full max-w-6xl mx-auto px-6 py-3 grid grid-cols-[minmax(300px,1fr)_minmax(280px,46%)] grid-rows-[auto_auto] content-center gap-x-6 gap-y-3 overflow-y-auto overscroll-contain select-none'
+                : isTabletPortrait
+                ? 'flex-1 min-h-0 w-full max-w-3xl mx-auto px-5 py-2.5 flex flex-col items-stretch justify-between gap-3 overflow-y-auto overscroll-contain select-none'
+                : 'flex-1 min-h-0 flex flex-col items-center justify-start px-2.5 py-1 gap-1 overflow-y-auto overscroll-contain select-none'
+            }
+          >
+            {/* Top Controls Group (left-upper column in tablet landscape) */}
+            <div
+              className={
+                compassOpen
+                  ? `w-full flex flex-col shrink-0 ${isTabletRemote ? 'max-w-xl gap-2.5' : 'max-w-sm gap-1'}`
+                  : isTabletLandscape
+                  ? 'w-full flex flex-col gap-3 col-start-1 row-start-1 self-end shrink-0 bg-white/80 rounded-2xl border border-amber-200/90 p-3.5 shadow-2xs'
+                  : isTabletPortrait
+                  ? 'w-full flex flex-col gap-2.5 shrink-0 bg-white/80 rounded-2xl border border-amber-200/90 p-3.5 shadow-2xs'
+                  : 'w-full max-w-sm flex flex-col gap-1 shrink-0'
+              }
+            >
+            {/* Live BT / S5 verification status readout */}
+            <div
+              className={
+                isTabletRemote
+                  ? 'w-full flex flex-wrap items-center justify-between gap-2 text-xs font-bold shrink-0'
+                  : 'w-full h-6 flex flex-nowrap items-center justify-center gap-1 overflow-x-auto text-[9.5px] font-bold shrink-0'
+              }
+            >
               {!TrimbleS5Driver.isAndroidNative() && connectionMode === 'simulator' ? (
                 <button
                   type="button"
                   onClick={() => setModal('connect')}
-                  className="h-6 px-1.5 rounded bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 whitespace-nowrap shrink-0"
+                  className={`rounded bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 whitespace-nowrap shrink-0 ${
+                    isTabletRemote ? 'h-9 px-3 rounded-lg' : 'h-6 px-1.5'
+                  }`}
                 >
                   DEMO (接続)
                 </button>
               ) : isRealConnected ? (
                 <span
-                  className={`h-6 px-1.5 rounded border inline-flex items-center whitespace-nowrap shrink-0 ${
+                  className={`rounded border inline-flex items-center whitespace-nowrap shrink-0 ${
+                    isTabletRemote ? 'h-9 px-3 rounded-lg' : 'h-6 px-1.5'
+                  } ${
                     telemetry.s5Verified
                       ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
                       : 'bg-amber-50 text-amber-900 border-amber-300'
@@ -1469,13 +1680,19 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                 <button
                   type="button"
                   onClick={() => setModal('connect')}
-                  className="h-6 px-1.5 rounded bg-red-50 text-red-800 border border-red-300 whitespace-nowrap shrink-0"
+                  className={`rounded bg-red-50 text-red-800 border border-red-300 whitespace-nowrap shrink-0 ${
+                    isTabletRemote ? 'h-9 px-3 rounded-lg' : 'h-6 px-1.5'
+                  }`}
                 >
                   未接続 (接続)
                 </button>
               )}
               {isTiltExceeded(telemetry, tiltToleranceSec, connectionMode) && (
-                <span className="h-6 px-1.5 rounded bg-red-50 text-red-800 border border-red-300 inline-flex items-center whitespace-nowrap shrink-0">
+                <span
+                  className={`rounded bg-red-50 text-red-800 border border-red-300 inline-flex items-center whitespace-nowrap shrink-0 ${
+                    isTabletRemote ? 'h-9 px-3 rounded-lg' : 'h-6 px-1.5'
+                  }`}
+                >
                   要整準
                 </span>
               )}
@@ -1484,12 +1701,16 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   <div
                     role="group"
                     aria-label="旋回の向き"
-                    className="inline-flex h-6 rounded border border-amber-300 bg-white overflow-hidden text-[9.5px] font-extrabold shrink-0"
+                    className={`inline-flex border border-amber-300 bg-white overflow-hidden font-extrabold shrink-0 ${
+                      isTabletRemote ? 'h-9 rounded-lg text-xs' : 'h-6 rounded text-[9.5px]'
+                    }`}
                   >
                     <button
                       type="button"
                       onClick={() => selectSlewPerspective('ts')}
-                      className={`px-1.5 transition-colors whitespace-nowrap ${
+                      className={`transition-colors whitespace-nowrap ${
+                        isTabletRemote ? 'px-3.5' : 'px-1.5'
+                      } ${
                         slewPerspective === 'ts'
                           ? 'bg-[#FACC15] text-slate-950'
                           : 'bg-white text-slate-600 hover:bg-amber-50'
@@ -1500,7 +1721,9 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     <button
                       type="button"
                       onClick={() => selectSlewPerspective('mirror')}
-                      className={`px-1.5 border-l border-amber-200 transition-colors whitespace-nowrap ${
+                      className={`border-l border-amber-200 transition-colors whitespace-nowrap ${
+                        isTabletRemote ? 'px-3.5' : 'px-1.5'
+                      } ${
                         slewPerspective === 'mirror'
                           ? 'bg-[#FACC15] text-slate-950'
                           : 'bg-white text-slate-600 hover:bg-amber-50'
@@ -1512,13 +1735,17 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   <button
                     type="button"
                     onClick={toggleInvertVa}
-                    className={`h-6 px-1.5 rounded border text-[9.5px] font-bold flex items-center gap-0.5 whitespace-nowrap shrink-0 ${
+                    className={`border font-bold flex items-center whitespace-nowrap shrink-0 ${
+                      isTabletRemote
+                        ? 'h-9 px-3 rounded-lg text-xs gap-1.5'
+                        : 'h-6 px-1.5 rounded text-[9.5px] gap-0.5'
+                    } ${
                       invertVa
                         ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
                         : 'bg-white border-amber-200 text-slate-700 hover:bg-amber-50'
                     }`}
                   >
-                    <ArrowUpDown className="w-2.5 h-2.5" />
+                    <ArrowUpDown className={isTabletRemote ? 'w-3.5 h-3.5' : 'w-2.5 h-2.5'} />
                     <span>反転{invertVa ? 'ON' : 'OFF'}</span>
                   </button>
                 </>
@@ -1526,14 +1753,16 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             </div>
 
             {connectionMode === 'android_ftconnect' && !compassOpen && (
-              <div className="w-full max-w-sm flex flex-col gap-0.5 shrink-0">
-                <div className="flex items-center gap-1">
+              <div className="w-full flex flex-col gap-1 shrink-0">
+                <div className={`flex items-center ${isTabletRemote ? 'gap-2' : 'gap-1'}`}>
                   {onAutoCalibrateJoystick && (
                     <button
                       type="button"
                       disabled={ftCalibRunning || !isRealConnected}
                       onClick={handleRunFtAutoCalibrate}
-                      className="h-6 px-2 rounded-md bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-[9.5px] font-extrabold whitespace-nowrap shrink-0"
+                      className={`rounded-md bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-extrabold whitespace-nowrap shrink-0 ${
+                        isTabletRemote ? 'h-9 px-3.5 rounded-lg text-xs' : 'h-6 px-2 text-[9.5px]'
+                      }`}
                     >
                       {ftCalibRunning ? '方向チェック中...' : '旋回方向自動チェック'}
                     </button>
@@ -1553,7 +1782,9 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                           onSelectFtJoystickPreset(val);
                         }
                       }}
-                      className="flex-1 min-w-0 h-6 px-1 rounded-md border border-slate-300 bg-white text-[9.5px] font-bold text-slate-800"
+                      className={`flex-1 min-w-0 border border-slate-300 bg-white font-bold text-slate-800 ${
+                        isTabletRemote ? 'h-9 px-2.5 rounded-lg text-xs' : 'h-6 px-1 rounded-md text-[9.5px]'
+                      }`}
                     >
                       {FT_JOYSTICK_PRESETS.map((p) => (
                         <option key={p.id} value={p.id}>
@@ -1569,7 +1800,11 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   )}
                 </div>
                 {ftCalibMsg && (
-                  <div className="w-full px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[9.5px] font-bold text-sky-900 text-center truncate">
+                  <div
+                    className={`w-full rounded bg-sky-50 border border-sky-200 font-bold text-sky-900 text-center truncate ${
+                      isTabletRemote ? 'px-3 py-1 text-xs' : 'px-1.5 py-0.5 text-[9.5px]'
+                    }`}
+                  >
                     {ftCalibMsg}
                   </div>
                 )}
@@ -1578,8 +1813,16 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
 
             {/* Point Name Quick Input Row */}
             {!compassOpen && onChangeRemotePointName && (
-              <div className="w-full max-w-sm flex items-center gap-1 bg-white rounded-lg border border-slate-300 px-1.5 py-0.5 shadow-2xs shrink-0">
-                <span className="text-[10px] font-extrabold text-slate-700 whitespace-nowrap shrink-0">
+              <div
+                className={`w-full flex items-center bg-white border border-slate-300 shadow-2xs shrink-0 ${
+                  isTabletRemote ? 'gap-2.5 rounded-xl px-3 py-2' : 'gap-1 rounded-lg px-1.5 py-0.5'
+                }`}
+              >
+                <span
+                  className={`font-extrabold text-slate-700 whitespace-nowrap shrink-0 ${
+                    isTabletRemote ? 'text-sm' : 'text-[10px]'
+                  }`}
+                >
                   点名
                 </span>
                 {onStepRemotePointName && (
@@ -1590,9 +1833,11 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                       onUiClick?.();
                       onStepRemotePointName(-1);
                     }}
-                    className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0"
+                    className={`bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0 ${
+                      isTabletRemote ? 'w-11 h-11 rounded-lg' : 'w-6 h-6 rounded-md'
+                    }`}
                   >
-                    <Minus className="w-3 h-3" />
+                    <Minus className={isTabletRemote ? 'w-5 h-5' : 'w-3 h-3'} />
                   </button>
                 )}
                 <input
@@ -1601,14 +1846,20 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   value={remotePointName ?? ''}
                   onChange={(e) => onChangeRemotePointName(e.target.value)}
                   placeholder="P101"
-                  className={`flex-1 min-w-0 h-6 px-1.5 rounded-md border font-mono font-extrabold text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-[#CA8A04] ${
+                  className={`flex-1 min-w-0 border font-mono font-extrabold text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-[#CA8A04] ${
+                    isTabletRemote ? 'h-11 px-3 rounded-lg text-lg' : 'h-6 px-1.5 rounded-md text-xs'
+                  } ${
                     remotePointNameDuplicate
                       ? 'bg-amber-50 border-amber-500 text-amber-950'
                       : 'bg-slate-50 border-slate-300 text-slate-950'
                   }`}
                 />
                 {remotePointNameDuplicate && (
-                  <span className="text-[9px] font-extrabold text-amber-800 bg-amber-100 border border-amber-400 px-1 py-0.5 rounded whitespace-nowrap shrink-0">
+                  <span
+                    className={`font-extrabold text-amber-800 bg-amber-100 border border-amber-400 rounded whitespace-nowrap shrink-0 ${
+                      isTabletRemote ? 'text-xs px-2 py-1' : 'text-[9px] px-1 py-0.5'
+                    }`}
+                  >
                     重複
                   </span>
                 )}
@@ -1620,16 +1871,18 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                       onUiClick?.();
                       onStepRemotePointName(1);
                     }}
-                    className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0"
+                    className={`bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0 ${
+                      isTabletRemote ? 'w-11 h-11 rounded-lg' : 'w-6 h-6 rounded-md'
+                    }`}
                   >
-                    <Plus className="w-3 h-3" />
+                    <Plus className={isTabletRemote ? 'w-5 h-5' : 'w-3 h-3'} />
                   </button>
                 )}
               </div>
             )}
 
             {/* Quick Instrument Controls: プリズム切替 · 自動追尾 · 測距モード */}
-            <div className="w-full max-w-sm grid grid-cols-3 gap-1 shrink-0">
+            <div className={`w-full grid grid-cols-3 shrink-0 ${isTabletRemote ? 'gap-2.5' : 'gap-1'}`}>
               {/* 1. プリズム切替 */}
               <button
                 type="button"
@@ -1640,7 +1893,11 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   setRemoteSubSheet((s) => (s === 'prism' ? null : 'prism'));
                 }}
                 aria-expanded={remoteSubSheet === 'prism'}
-                className={`min-h-[34px] px-1 py-0.5 rounded-lg border flex items-center justify-center gap-1 transition-colors shadow-2xs ${
+                className={`border flex items-center justify-center transition-colors shadow-2xs ${
+                  isTabletRemote
+                    ? 'min-h-[64px] px-2.5 py-2 rounded-xl gap-2'
+                    : 'min-h-[34px] px-1 py-0.5 rounded-lg gap-1'
+                } ${
                   selectedPrism.kind === 'nonprism'
                     ? 'bg-red-50 border-red-400 text-red-950'
                     : remoteSubSheet === 'prism'
@@ -1649,17 +1906,21 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                 }`}
               >
                 {selectedPrism.kind === 'nonprism' ? (
-                  <DockIconNonPrism className="w-3 h-3 shrink-0" />
+                  <DockIconNonPrism className={isTabletRemote ? 'w-5 h-5 shrink-0' : 'w-3 h-3 shrink-0'} />
                 ) : selectedPrism.kind === 'sheet' ? (
-                  <DockIconSheet className="w-3 h-3 shrink-0" />
+                  <DockIconSheet className={isTabletRemote ? 'w-5 h-5 shrink-0' : 'w-3 h-3 shrink-0'} />
                 ) : (
-                  <DockIconPrism className="w-3 h-3 shrink-0" />
+                  <DockIconPrism className={isTabletRemote ? 'w-5 h-5 shrink-0' : 'w-3 h-3 shrink-0'} />
                 )}
                 <div className="min-w-0 text-left leading-tight">
-                  <div className="text-[10px] font-extrabold truncate">
+                  <div className={`font-extrabold truncate ${isTabletRemote ? 'text-[13px]' : 'text-[10px]'}`}>
                     {selectedTargetLabel.kindLabel}
                   </div>
-                  <div className="text-[8.5px] font-mono font-bold text-slate-600 truncate tabular-nums">
+                  <div
+                    className={`font-mono font-bold text-slate-600 truncate tabular-nums ${
+                      isTabletRemote ? 'text-[11px] mt-0.5' : 'text-[8.5px]'
+                    }`}
+                  >
                     {selectedTargetLabel.constLabel}·{htUnset ? '--' : `${ht.toFixed(2)}m`}
                   </div>
                 </div>
@@ -1673,7 +1934,11 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   setRemoteSubSheet(null);
                   onSetTrackingMode(isAutoLock ? 'MANUAL' : 'AUTOLOCK');
                 }}
-                className={`min-h-[34px] px-1 py-0.5 rounded-lg border flex items-center justify-center gap-1 transition-colors shadow-2xs ${
+                className={`border flex items-center justify-center transition-colors shadow-2xs ${
+                  isTabletRemote
+                    ? 'min-h-[64px] px-2.5 py-2 rounded-xl gap-2'
+                    : 'min-h-[34px] px-1 py-0.5 rounded-lg gap-1'
+                } ${
                   isLocked
                     ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
                     : isAutoLock
@@ -1682,9 +1947,13 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                 }`}
               >
                 <div className="relative shrink-0">
-                  <HwIconAutoLock className={`w-3 h-3 ${isAutoLock ? '' : 'opacity-60'}`} />
+                  <HwIconAutoLock
+                    className={`${isTabletRemote ? 'w-5 h-5' : 'w-3 h-3'} ${isAutoLock ? '' : 'opacity-60'}`}
+                  />
                   <span
-                    className={`absolute -right-0.5 -bottom-0.5 w-1.5 h-1.5 rounded-full border border-white ${
+                    className={`absolute -right-0.5 -bottom-0.5 rounded-full border border-white ${
+                      isTabletRemote ? 'w-2.5 h-2.5' : 'w-1.5 h-1.5'
+                    } ${
                       isLocked
                         ? 'bg-emerald-500'
                         : isAutoLock
@@ -1694,8 +1963,14 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   />
                 </div>
                 <div className="min-w-0 text-left leading-tight">
-                  <div className="text-[10px] font-extrabold truncate">自動追尾</div>
-                  <div className="text-[8.5px] font-extrabold truncate">
+                  <div className={`font-extrabold truncate ${isTabletRemote ? 'text-[13px]' : 'text-[10px]'}`}>
+                    自動追尾
+                  </div>
+                  <div
+                    className={`font-extrabold truncate ${
+                      isTabletRemote ? 'text-[11px] mt-0.5' : 'text-[8.5px]'
+                    }`}
+                  >
                     {isLocked ? 'ロック○' : isAutoLock ? 'ON' : '手動'}
                   </div>
                 </div>
@@ -1710,7 +1985,11 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   setRemoteSubSheet((s) => (s === 'edm' ? null : 'edm'));
                 }}
                 aria-expanded={remoteSubSheet === 'edm'}
-                className={`min-h-[34px] px-1 py-0.5 rounded-lg border flex items-center justify-center gap-1 transition-colors shadow-2xs ${
+                className={`border flex items-center justify-center transition-colors shadow-2xs ${
+                  isTabletRemote
+                    ? 'min-h-[64px] px-2.5 py-2 rounded-xl gap-2'
+                    : 'min-h-[34px] px-1 py-0.5 rounded-lg gap-1'
+                } ${
                   telemetry.edmMode === 'DR'
                     ? 'bg-red-50 border-red-400 text-red-950'
                     : remoteSubSheet === 'edm'
@@ -1718,10 +1997,19 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     : 'bg-white hover:bg-amber-50 border-slate-300 text-slate-950'
                 }`}
               >
-                <HwIconEdmMode className="w-3 h-3 shrink-0" isNonPrism={telemetry.edmMode === 'DR'} />
+                <HwIconEdmMode
+                  className={isTabletRemote ? 'w-5 h-5 shrink-0' : 'w-3 h-3 shrink-0'}
+                  isNonPrism={telemetry.edmMode === 'DR'}
+                />
                 <div className="min-w-0 text-left leading-tight">
-                  <div className="text-[10px] font-extrabold truncate">{edmShortName}</div>
-                  <div className="text-[8.5px] font-mono font-black truncate">
+                  <div className={`font-extrabold truncate ${isTabletRemote ? 'text-[13px]' : 'text-[10px]'}`}>
+                    {edmShortName}
+                  </div>
+                  <div
+                    className={`font-mono font-black truncate ${
+                      isTabletRemote ? 'text-[11px] mt-0.5' : 'text-[8.5px]'
+                    }`}
+                  >
                     <span
                       className={`px-1 rounded ${
                         telemetry.edmMode === 'DR'
@@ -1739,9 +2027,14 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                 </div>
               </button>
             </div>
+            </div>
 
             {compassOpen ? (
-              <div className="w-full max-w-sm rounded-2xl bg-white border-2 border-[#EAB308] p-3 space-y-2.5 shadow-sm text-xs">
+              <div
+                className={`w-full rounded-2xl bg-white border-2 border-[#EAB308] space-y-2.5 shadow-sm text-xs ${
+                  isTabletRemote ? 'max-w-xl p-5' : 'max-w-sm p-3'
+                }`}
+              >
                 {compassPermState === 'prompt' && (
                   <button
                     type="button"
@@ -1998,10 +2291,24 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             ) : (
             <>
             <div
-              className="flex-1 min-h-[210px] w-full max-w-sm [container-type:size] flex items-end justify-center touch-none select-none"
+              className={
+                isTabletLandscape
+                  ? 'w-full h-[min(66dvh,480px)] min-h-[260px] [container-type:size] flex items-center justify-center touch-none select-none col-start-2 row-start-1 row-span-2'
+                  : isTabletPortrait
+                  ? 'flex-1 min-h-[280px] w-full [container-type:size] flex items-center justify-center touch-none select-none py-1'
+                  : 'flex-1 min-h-[210px] w-full max-w-sm [container-type:size] flex items-end justify-center touch-none select-none'
+              }
               onContextMenu={(e) => e.preventDefault()}
             >
-            <div className="relative w-[min(94cqw,99cqh,348px)] h-[min(94cqw,99cqh,348px)] select-none shrink-0 touch-none">
+            <div
+              className={`relative select-none shrink-0 touch-none ${
+                isTabletLandscape
+                  ? 'w-[min(96cqw,96cqh,480px)] h-[min(96cqw,96cqh,480px)]'
+                  : isTabletPortrait
+                  ? 'w-[min(92cqw,96cqh,500px)] h-[min(92cqw,96cqh,500px)]'
+                  : 'w-[min(94cqw,99cqh,348px)] h-[min(94cqw,99cqh,348px)]'
+              }`}
+            >
               {justCaughtPrism && (
                 <div
                   role="status"
@@ -2039,7 +2346,9 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     onPointerUp={(e) => endWedgeHold(e.pointerId)}
                     onPointerCancel={(e) => endWedgeHold(e.pointerId)}
                     onContextMenu={(e) => e.preventDefault()}
-                    className={`absolute ${pos} z-10 w-11 h-11 rounded-xl border-2 flex items-center justify-center shadow-sm transition-colors touch-none select-none ${
+                    className={`absolute ${pos} z-10 border-2 flex items-center justify-center shadow-sm transition-colors touch-none select-none ${
+                      isTabletRemote ? 'w-14 h-14 rounded-2xl' : 'w-11 h-11 rounded-xl'
+                    } ${
                       isActive
                         ? diagStage === 'high'
                           ? 'bg-orange-600 border-orange-800 text-white'
@@ -2049,7 +2358,10 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                         : 'bg-[#FEF9C3] hover:bg-[#FEF08A] border-[#B45309] text-slate-950'
                     }`}
                   >
-                    <Icon className="w-5 h-5 pointer-events-none" strokeWidth={2.6} />
+                    <Icon
+                      className={`${isTabletRemote ? 'w-6 h-6' : 'w-5 h-5'} pointer-events-none`}
+                      strokeWidth={2.6}
+                    />
                   </button>
                 );
               })}
@@ -2335,11 +2647,23 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             </div>
             </div>
 
+            {/* Speed & Quick Step Controls Group (left-lower column in tablet landscape) */}
+            <div
+              className={
+                isTabletLandscape
+                  ? 'w-full flex flex-col gap-2.5 col-start-1 row-start-2 self-start shrink-0 bg-white/80 rounded-2xl border border-amber-200/90 p-3.5 shadow-2xs'
+                  : isTabletPortrait
+                  ? 'w-full flex flex-col gap-2.5 shrink-0'
+                  : 'w-full max-w-sm flex flex-col gap-1 shrink-0'
+              }
+            >
             {/* Combined 高速モード Toggle + Active Jog Indicator + Stop/Cancel Button */}
-            <div className="w-full max-w-sm flex items-center gap-1 shrink-0 pt-0.5">
+            <div className={`w-full flex items-center shrink-0 ${isTabletRemote ? 'gap-2.5' : 'gap-1 pt-0.5'}`}>
               {activeJogStage ? (
                 <span
-                  className={`flex-1 min-w-0 h-7 px-2 rounded-lg border text-[10.5px] font-extrabold inline-flex items-center justify-center truncate ${
+                  className={`flex-1 min-w-0 border font-extrabold inline-flex items-center justify-center truncate ${
+                    isTabletRemote ? 'h-12 px-3 rounded-xl text-sm' : 'h-7 px-2 rounded-lg text-[10.5px]'
+                  } ${
                     activeJogStage === 'high'
                       ? 'bg-orange-500 border-orange-700 text-white'
                       : 'bg-[#FACC15] border-[#B45309] text-slate-950'
@@ -2356,17 +2680,29 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   type="button"
                   aria-pressed={highSpeedEnabled}
                   onClick={() => toggleHighSpeed(!highSpeedEnabled)}
-                  className={`flex-1 min-w-0 h-7 px-2 rounded-lg border text-[10.5px] font-extrabold flex items-center justify-center gap-1 cursor-pointer select-none transition-colors ${
+                  className={`flex-1 min-w-0 border font-extrabold flex items-center justify-center cursor-pointer select-none transition-colors ${
+                    isTabletRemote
+                      ? 'h-12 px-4 rounded-xl text-sm gap-1.5'
+                      : 'h-7 px-2 rounded-lg text-[10.5px] gap-1'
+                  } ${
                     highSpeedEnabled
                       ? 'bg-orange-600 border-orange-800 text-white shadow-2xs'
                       : 'bg-white border-slate-300 text-slate-800 hover:bg-orange-50'
                   }`}
                 >
-                  <Zap className={`w-3 h-3 shrink-0 ${highSpeedEnabled ? 'fill-current' : ''}`} />
+                  <Zap
+                    className={`${isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} shrink-0 ${
+                      highSpeedEnabled ? 'fill-current' : ''
+                    }`}
+                  />
                   <span className="whitespace-nowrap">
                     高速 {highSpeedEnabled ? 'ON' : 'OFF'}
                   </span>
-                  <span className="font-mono text-[9.5px] opacity-85 tabular-nums truncate">
+                  <span
+                    className={`font-mono opacity-85 tabular-nums truncate ${
+                      isTabletRemote ? 'text-xs' : 'text-[9.5px]'
+                    }`}
+                  >
                     (外:{fmtRate(dialRates.outerHa)}° 内:{fmtRate(dialRates.fineHa)}°)
                   </span>
                 </button>
@@ -2387,7 +2723,9 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     endWedgeHold();
                     onStopServo?.();
                   }}
-                  className="h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10.5px] font-extrabold shrink-0 whitespace-nowrap"
+                  className={`bg-red-600 hover:bg-red-700 text-white font-extrabold shrink-0 whitespace-nowrap ${
+                    isTabletRemote ? 'h-12 px-5 rounded-xl text-sm' : 'h-7 px-2.5 rounded-lg text-[10.5px]'
+                  }`}
                 >
                   {telemetry.isSearching ? 'サーチ中止' : '旋回停止'}
                 </button>
@@ -2395,7 +2733,7 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             </div>
 
             {/* Fixed-width 4-column Quick Step Buttons */}
-            <div className="w-full max-w-sm grid grid-cols-4 gap-1 shrink-0">
+            <div className={`w-full grid grid-cols-4 shrink-0 ${isTabletRemote ? 'gap-2.5' : 'gap-1'}`}>
               {(highSpeedEnabled
                 ? ([-90, -30, 30, 90] as const)
                 : ([-45, -10, 10, 45] as const)
@@ -2408,29 +2746,48 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     const effDeg = slewPerspective === 'mirror' ? -deg : deg;
                     onJogServo(effDeg, 0);
                   }}
-                  className="h-7 rounded-md bg-slate-800 hover:bg-slate-700 active:bg-[#CA8A04] text-white font-mono text-[10.5px] font-bold touch-manipulation"
+                  className={`bg-slate-800 hover:bg-slate-700 active:bg-[#CA8A04] text-white font-mono font-bold touch-manipulation ${
+                    isTabletRemote ? 'h-12 rounded-xl text-sm' : 'h-7 rounded-md text-[10.5px]'
+                  }`}
                 >
                   {deg < 0 ? `◀ ${Math.abs(deg)}°` : `${deg}° ▶`}
                 </button>
               ))}
+            </div>
             </div>
             </>
             )}
           </div>
 
           {/* Compact Bottom Remote Bar (設定 · 小型ガイド · 小型レーザー · ワイド観測/中止) */}
-          <div className="bg-white border-t-2 border-[#EAB308] px-2 py-1 pb-safe shrink-0">
-            <div className="w-full max-w-sm mx-auto flex items-center gap-1">
+          <div
+            className={`bg-white border-t-2 border-[#EAB308] pb-safe shrink-0 ${
+              isTabletLandscape ? 'px-6 py-2' : isTabletPortrait ? 'px-5 py-2.5' : 'px-2 py-1'
+            }`}
+          >
+            <div
+              className={`w-full mx-auto flex items-center ${
+                isTabletLandscape
+                  ? 'max-w-6xl gap-3'
+                  : isTabletPortrait
+                  ? 'max-w-3xl gap-3'
+                  : 'max-w-sm gap-1'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => {
                   setRemoteSubSheet(null);
                   openModal('obs_cfg', true);
                 }}
-                className="w-10 h-10 rounded-lg bg-white hover:bg-amber-50 border border-slate-300 text-slate-900 flex flex-col items-center justify-center gap-0.5 shrink-0"
+                className={`bg-white hover:bg-amber-50 border border-slate-300 text-slate-900 flex flex-col items-center justify-center gap-0.5 shrink-0 ${
+                  isTabletRemote ? 'w-24 h-14 rounded-xl' : 'w-10 h-10 rounded-lg'
+                }`}
               >
-                <HwIconObsSettings className="w-3.5 h-3.5" />
-                <span className="text-[8.5px] font-extrabold leading-none">設定</span>
+                <HwIconObsSettings className={isTabletRemote ? 'w-5 h-5' : 'w-3.5 h-3.5'} />
+                <span className={`font-extrabold leading-none ${isTabletRemote ? 'text-[11px]' : 'text-[8.5px]'}`}>
+                  設定
+                </span>
               </button>
               <button
                 type="button"
@@ -2439,18 +2796,26 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   onUiClick?.();
                   onToggleTracklight();
                 }}
-                className={`w-12 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
+                  isTabletRemote ? 'w-24 h-14 rounded-xl' : 'w-12 h-10 rounded-lg'
+                } ${
                   telemetry.tracklight
                     ? 'bg-emerald-100 border-emerald-600 text-emerald-950'
                     : 'bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700'
                 }`}
               >
-                <DockIconTracklight className="w-3 h-3" />
-                <span className="text-[8px] font-extrabold leading-none whitespace-nowrap">
+                <DockIconTracklight className={isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} />
+                <span
+                  className={`font-extrabold leading-none whitespace-nowrap ${
+                    isTabletRemote ? 'text-[11px]' : 'text-[8px]'
+                  }`}
+                >
                   ガイド
                 </span>
                 <span
-                  className={`text-[7.5px] font-mono font-black leading-none ${
+                  className={`font-mono font-black leading-none ${
+                    isTabletRemote ? 'text-[10px]' : 'text-[7.5px]'
+                  } ${
                     telemetry.tracklight ? 'text-emerald-700' : 'text-slate-500'
                   }`}
                 >
@@ -2464,18 +2829,26 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   onUiClick?.();
                   onToggleLaserPointer();
                 }}
-                className={`w-12 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
+                className={`flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${
+                  isTabletRemote ? 'w-24 h-14 rounded-xl' : 'w-12 h-10 rounded-lg'
+                } ${
                   telemetry.laserPointer
                     ? 'bg-red-100 border-red-600 text-red-950'
                     : 'bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700'
                 }`}
               >
-                <DockIconLaser className="w-3 h-3" />
-                <span className="text-[8px] font-extrabold leading-none whitespace-nowrap">
+                <DockIconLaser className={isTabletRemote ? 'w-4 h-4' : 'w-3 h-3'} />
+                <span
+                  className={`font-extrabold leading-none whitespace-nowrap ${
+                    isTabletRemote ? 'text-[11px]' : 'text-[8px]'
+                  }`}
+                >
                   レーザー
                 </span>
                 <span
-                  className={`text-[7.5px] font-mono font-black leading-none ${
+                  className={`font-mono font-black leading-none ${
+                    isTabletRemote ? 'text-[10px]' : 'text-[7.5px]'
+                  } ${
                     telemetry.laserPointer ? 'text-red-700' : 'text-slate-500'
                   }`}
                 >
@@ -2489,20 +2862,26 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     onUiClick?.();
                     onCancelMeasure?.();
                   }}
-                  className="flex-1 h-10 rounded-lg bg-red-600 hover:bg-red-700 active:bg-red-800 border border-red-800 text-white flex items-center justify-center gap-1 shadow-xs"
+                  className={`flex-1 bg-red-600 hover:bg-red-700 active:bg-red-800 border border-red-800 text-white flex items-center justify-center shadow-xs ${
+                    isTabletRemote ? 'h-14 rounded-xl gap-2' : 'h-10 rounded-lg gap-1'
+                  }`}
                 >
-                  <X className="w-4 h-4" />
-                  <span className="text-xs font-extrabold">中止</span>
+                  <X className={isTabletRemote ? 'w-5 h-5' : 'w-4 h-4'} />
+                  <span className={`font-extrabold ${isTabletRemote ? 'text-base' : 'text-xs'}`}>中止</span>
                 </button>
               ) : (
                 <button
                   type="button"
                   disabled={!onObserveInRemote}
                   onClick={handleRemoteObservePress}
-                  className="flex-1 h-10 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] active:bg-[#CA8A04] disabled:opacity-50 border-2 border-[#CA8A04] text-slate-950 flex items-center justify-center gap-1 shadow-xs"
+                  className={`flex-1 bg-[#FACC15] hover:bg-[#EAB308] active:bg-[#CA8A04] disabled:opacity-50 border-2 border-[#CA8A04] text-slate-950 flex items-center justify-center shadow-xs ${
+                    isTabletRemote ? 'h-14 rounded-xl gap-2' : 'h-10 rounded-lg gap-1'
+                  }`}
                 >
-                  <Target className="w-4 h-4" />
-                  <span className="text-xs font-extrabold">{remoteObserveLabel || '観測'}</span>
+                  <Target className={isTabletRemote ? 'w-5 h-5' : 'w-4 h-4'} />
+                  <span className={`font-extrabold ${isTabletRemote ? 'text-base' : 'text-xs'}`}>
+                    {remoteObserveLabel || '観測'}
+                  </span>
                 </button>
               )}
             </div>
@@ -2511,12 +2890,14 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
           {/* Inline Remote Sub-Sheet: プリズム / 測距モード クイック切替 */}
           {remoteSubSheet && (
             <div
-              className="absolute inset-0 z-30 bg-slate-900/40 flex items-end justify-center p-2 pb-[56px]"
+              className={`absolute inset-0 z-30 bg-slate-900/40 flex items-end justify-center p-2 ${
+                isTabletRemote ? 'pb-[80px]' : 'pb-[56px]'
+              }`}
               onClick={() => setRemoteSubSheet(null)}
             >
               <div
                 onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-md rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
+                className="w-full max-w-md md:max-w-xl rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
               >
                 {remoteSubSheet === 'prism' ? (
                   <>
@@ -2672,7 +3053,7 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-950 border border-slate-300 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col"
+            className="w-full sm:max-w-sm md:max-w-xl rounded-t-2xl sm:rounded-xl bg-white text-slate-950 border border-slate-300 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col"
           >
             <div className="bg-[#FEF9C3] text-slate-950 border-b-2 border-[#CA8A04] px-4 py-3 flex items-center justify-between">
               <span className="text-sm font-extrabold text-slate-950 tracking-tight">観測設定 (TS条件)</span>
@@ -2967,7 +3348,7 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe"
+            className="w-full sm:max-w-sm md:max-w-xl rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe"
           >
             <div className="bg-gradient-to-r from-[#FEF9C3] via-[#FFFDF2] to-white text-slate-900 border-b-2 border-[#EAB308] px-4 py-3 flex items-center justify-between">
               <span className="text-sm font-extrabold text-slate-900 tracking-tight">TS接続 (Trimble S5)</span>
@@ -3058,7 +3439,7 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-label="測距モード切替"
-            className="w-full max-w-md rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
+            className="w-full max-w-md md:max-w-xl rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
           >
             <div className="bg-[#FEF9C3] border-b border-amber-300 px-3.5 py-2 flex items-center justify-between">
               <span className="text-xs font-extrabold text-slate-950">

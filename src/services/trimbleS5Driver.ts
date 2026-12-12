@@ -479,6 +479,8 @@ export class TrimbleS5Driver {
   private activeFtSearchReqId: string | null = null;
   private ftConnectSettingsSyncUntil = 0;
   private ftInitialSettingsApplied = false;
+  private desiredNonDrTargetKind: 'prism' | 'sheet' = 'prism';
+  private pendingFtSettingsChain: Promise<unknown> = Promise.resolve();
   private edmConfigSynced = false;
   private preDrTrackingMode: TrackingMode | null = null;
   private jogHoldSeq = 0;
@@ -1452,8 +1454,10 @@ export class TrimbleS5Driver {
           } else {
             this.preDrFtConnectTargetType = ev.targetType;
             // Preserve 'sheet' in app UI if user explicitly chose reflective sheet while FTConnect fell back to target_type=0
-            if (!(ev.targetType === 0 && this.telemetry.targetKind === 'sheet')) {
-              this.telemetry.targetKind = ev.targetType === 2 ? 'sheet' : 'prism';
+            if (!(ev.targetType === 0 && (this.telemetry.targetKind === 'sheet' || this.desiredNonDrTargetKind === 'sheet'))) {
+              const resolvedKind = ev.targetType === 2 ? 'sheet' : 'prism';
+              this.telemetry.targetKind = resolvedKind;
+              this.desiredNonDrTargetKind = resolvedKind;
             }
             if (this.telemetry.edmMode === 'DR') {
               this.telemetry.edmMode = 'STD';
@@ -2610,8 +2614,21 @@ export class TrimbleS5Driver {
     }
   }
 
-  public async setTargetKind(kind: 'prism' | 'sheet' | 'nonprism'): Promise<boolean> {
-    this.ftConnectSettingsSyncUntil = Date.now() + 5000;
+  private enqueueFtSettings<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.pendingFtSettingsChain.then(task, task);
+    this.pendingFtSettingsChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  public setTargetKind(kind: 'prism' | 'sheet' | 'nonprism'): Promise<boolean> {
+    return this.enqueueFtSettings(() => this.setTargetKindImpl(kind));
+  }
+
+  private async setTargetKindImpl(kind: 'prism' | 'sheet' | 'nonprism'): Promise<boolean> {
+    this.ftConnectSettingsSyncUntil = Date.now() + 8000;
     const prevType = this.ftConnectActiveTargetType;
     const prevPreDrType = this.preDrFtConnectTargetType;
     const prevKind = this.telemetry.targetKind;
@@ -2619,12 +2636,13 @@ export class TrimbleS5Driver {
       if (this.telemetry.edmMode === 'DR' && this.ftConnectActiveTargetType === 1) {
         this.telemetry.targetKind = 'nonprism';
         this.emitTelemetry();
-        return true;
+        return this.setEdmModeImpl('DR', this.mode === 'android_ftconnect' && this.ftConnectConnected);
       }
-      this.ftConnectActiveTargetType = 1;
+      // Do NOT pre-mutate ftConnectActiveTargetType=1 before setEdmModeImpl('DR'),
+      // otherwise setEdmModeImpl treats targetType as unchanged and may skip the hardware switch.
       this.telemetry.targetKind = 'nonprism';
       this.emitTelemetry();
-      const ok = await this.setEdmMode('DR');
+      const ok = await this.setEdmModeImpl('DR', true);
       if (!ok) {
         this.ftConnectActiveTargetType = prevType;
         this.telemetry.targetKind = prevKind;
@@ -2632,6 +2650,7 @@ export class TrimbleS5Driver {
       }
       return ok;
     }
+    this.desiredNonDrTargetKind = kind;
     const nextType: 0 | 2 = kind === 'sheet' ? 2 : 0;
     const alreadySameTarget =
       this.telemetry.edmMode !== 'DR' &&
@@ -2642,7 +2661,7 @@ export class TrimbleS5Driver {
     this.telemetry.targetKind = kind;
     this.emitTelemetry();
     if (this.telemetry.edmMode === 'DR') {
-      const ok = await this.setEdmMode('STD');
+      const ok = await this.setEdmModeImpl('STD', true);
       if (!ok) {
         this.ftConnectActiveTargetType = prevType;
         this.preDrFtConnectTargetType = prevPreDrType;
@@ -2667,7 +2686,7 @@ export class TrimbleS5Driver {
               this.telemetry.laserPointer,
               this.telemetry.tracklight
             ),
-          7500
+          12000
         );
         if (res.ok === false) {
           throw new Error(
@@ -2679,7 +2698,7 @@ export class TrimbleS5Driver {
         if (res.targetType === 0 || res.targetType === 2) {
           appliedType = res.targetType;
         }
-        if (res.targetLockMode === 0) {
+        if (res.targetLockMode === 0 && kind === 'sheet' && this.telemetry.trackingMode !== 'MANUAL') {
           this.telemetry.trackingMode = 'MANUAL';
           this.telemetry.prismLocked = false;
         }
@@ -2692,6 +2711,7 @@ export class TrimbleS5Driver {
         );
       }
       this.ftConnectActiveTargetType = appliedType;
+      this.telemetry.targetKind = kind;
       this.telemetry.lastWarning = undefined;
       this.log('RX', `FTConnect ターゲット種別設定 -> ${kind === 'sheet' ? '反射シート(2)' : 'プリズム(0)'}`);
       this.emitTelemetry();
@@ -2699,7 +2719,9 @@ export class TrimbleS5Driver {
     } catch (err) {
       this.ftConnectActiveTargetType = prevType;
       this.preDrFtConnectTargetType = prevPreDrType;
-      this.telemetry.targetKind = prevKind;
+      if (prevKind === 'nonprism') {
+        this.telemetry.targetKind = prevKind;
+      }
       const msg = (err as Error).message;
       this.telemetry.lastWarning = `ターゲット切替失敗: ${msg}`;
       this.log('SYS', `FTConnect ターゲット切替エラー: ${msg}`);
@@ -2708,7 +2730,14 @@ export class TrimbleS5Driver {
     }
   }
 
-  public async setEdmMode(mode: EdmMode): Promise<boolean> {
+  public setEdmMode(mode: EdmMode, forceSync = false): Promise<boolean> {
+    if (this.mode === 'android_ftconnect') {
+      return this.enqueueFtSettings(() => this.setEdmModeImpl(mode, forceSync));
+    }
+    return this.setEdmModeImpl(mode, forceSync);
+  }
+
+  private async setEdmModeImpl(mode: EdmMode, forceSync = false): Promise<boolean> {
     this.ftConnectSettingsSyncUntil = Date.now() + 5500;
     const prevEdm = this.telemetry.edmMode;
     const prevTracking = this.telemetry.trackingMode;
@@ -2722,6 +2751,9 @@ export class TrimbleS5Driver {
       if (prevEdm !== 'DR') {
         this.preDrTrackingMode = prevTracking;
         this.preDrFtConnectTargetType = prevTargetType === 2 ? 2 : 0;
+        if (prevTargetKind === 'prism' || prevTargetKind === 'sheet') {
+          this.desiredNonDrTargetKind = prevTargetKind;
+        }
       }
       this.telemetry.trackingMode = 'MANUAL';
       this.telemetry.prismLocked = false;
@@ -2735,7 +2767,12 @@ export class TrimbleS5Driver {
       if (this.ftConnectActiveTargetType === 1) {
         this.ftConnectActiveTargetType = this.preDrFtConnectTargetType;
       }
-      this.telemetry.targetKind = this.ftConnectActiveTargetType === 2 ? 'sheet' : 'prism';
+      this.telemetry.targetKind =
+        this.desiredNonDrTargetKind === 'sheet'
+          ? 'sheet'
+          : this.ftConnectActiveTargetType === 2
+          ? 'sheet'
+          : 'prism';
     }
     if (this.mode === 'simulator') {
       this.telemetry.lastWarning = undefined;
@@ -2762,8 +2799,9 @@ export class TrimbleS5Driver {
           : prevTracking === 'FINELOCK'
           ? 2
           : 1;
-      const targetChanged = prevTargetType !== targetType || (prevEdm === 'DR') !== (mode === 'DR');
-      const lockChanged = prevLockMode !== lockMode;
+      const targetChanged =
+        forceSync || prevTargetType !== targetType || (prevEdm === 'DR') !== (mode === 'DR');
+      const lockChanged = forceSync || prevLockMode !== lockMode;
 
       // FTConnect shares target/lock across STD, FSTD and TRK shots; avoid redundant SET_LOCK_MODE errors
       if (!targetChanged && !lockChanged) {
@@ -2778,12 +2816,13 @@ export class TrimbleS5Driver {
       const bridge = getAndroidBridge();
       let succeeded = false;
       try {
-        // When entering DR (targetType=1), lockMode MUST become 0 BEFORE setting target_type=1
-        if (targetType === 1 && lockChanged) {
+        // When entering DR (targetType=1), FtConnectTransport.setTargetAndLaser atomically sets
+        // target_lock_mode=0 BEFORE target_type=1 inside the same opMutex lock (no extra pause/resume cycle).
+        if (targetType === 1 && lockChanged && !targetChanged) {
           if (bridge?.ftConnectSetLockModeRpc) {
             await this.callFtConnectRpc(
               (reqId) => bridge.ftConnectSetLockModeRpc!(reqId, 0),
-              7000
+              10000
             );
           } else {
             bridge?.ftConnectSetLockMode?.(0);
@@ -2801,7 +2840,7 @@ export class TrimbleS5Driver {
                   this.telemetry.laserPointer,
                   this.telemetry.tracklight
                 ),
-              7500
+              12000
             );
             if (resT.ok === false) {
               throw new Error(
@@ -2875,7 +2914,11 @@ export class TrimbleS5Driver {
     return true;
   }
 
-  public async setTrackingMode(mode: TrackingMode): Promise<boolean> {
+  public setTrackingMode(mode: TrackingMode): Promise<boolean> {
+    return this.enqueueFtSettings(() => this.setTrackingModeImpl(mode));
+  }
+
+  private async setTrackingModeImpl(mode: TrackingMode): Promise<boolean> {
     if (this.telemetry.edmMode === 'DR' && mode !== 'MANUAL') {
       const msg = 'ノンプリ(DR)モード中は追尾モードへ切替できません（測距モードをプリズムへ変更してください）';
       this.telemetry.lastWarning = msg;
@@ -4415,18 +4458,46 @@ export class TrimbleS5Driver {
           return this.getTelemetry();
         }
       }
+      // Wait for any pending target/EDM/lock switch (e.g. sheet or non-prism DR) to finish before firing EDM
+      try {
+        await this.pendingFtSettingsChain;
+      } catch {
+        // errors already logged on telemetry
+      }
+      if (myToken === this.measureAbortedToken) {
+        this.telemetry.lastMeasureError = '観測を中止しました';
+        this.telemetry.isMeasuring = false;
+        this.emitTelemetry();
+        return this.getTelemetry();
+      }
+      // Guarantee non-prism DR hardware state is synced before firing observe()
+      if (this.telemetry.edmMode === 'DR' && this.ftConnectActiveTargetType !== 1) {
+        const synced = await this.setEdmMode('DR', true);
+        if (!synced || myToken === this.measureAbortedToken) {
+          if (myToken === this.measureAbortedToken) {
+            this.telemetry.lastMeasureError = '観測を中止しました';
+          } else if (!this.telemetry.lastMeasureError) {
+            this.telemetry.lastMeasureError =
+              this.telemetry.lastWarning || 'ノンプリ(DR)モードへの切替に失敗しました';
+          }
+          this.telemetry.isMeasuring = false;
+          this.emitTelemetry();
+          return this.getTelemetry();
+        }
+      }
+      const observeRpcTimeoutMs = this.telemetry.edmMode === 'DR' ? 36000 : 30000;
       this.ftConnectSettingsSyncUntil = Math.max(
         this.ftConnectSettingsSyncUntil,
-        Date.now() + 30000
+        Date.now() + observeRpcTimeoutMs
       );
-      this.log('TX', 'FTConnect 測距観測 (OBSERVE_VHSD 10500)');
+      this.log('TX', `FTConnect 測距観測 (OBSERVE_VHSD 10500 · ${this.telemetry.edmMode}/${this.telemetry.targetKind ?? 'prism'})`);
       try {
         const res = await this.callFtConnectRpc(
           (reqId) => {
             this.activeFtObserveReqId = reqId;
             getAndroidBridge()?.ftConnectObserve?.(reqId, true);
           },
-          30000
+          observeRpcTimeoutMs
         );
         if (myToken === this.measureAbortedToken) {
           this.telemetry.lastMeasureError = '観測を中止しました';

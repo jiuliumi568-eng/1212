@@ -16387,6 +16387,8 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 		this.activeFtSearchReqId = null;
 		this.ftConnectSettingsSyncUntil = 0;
 		this.ftInitialSettingsApplied = false;
+		this.desiredNonDrTargetKind = "prism";
+		this.pendingFtSettingsChain = Promise.resolve();
 		this.edmConfigSynced = false;
 		this.preDrTrackingMode = null;
 		this.jogHoldSeq = 0;
@@ -17063,7 +17065,11 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 						this.telemetry.prismLocked = false;
 					} else {
 						this.preDrFtConnectTargetType = ev.targetType;
-						if (!(ev.targetType === 0 && this.telemetry.targetKind === "sheet")) this.telemetry.targetKind = ev.targetType === 2 ? "sheet" : "prism";
+						if (!(ev.targetType === 0 && (this.telemetry.targetKind === "sheet" || this.desiredNonDrTargetKind === "sheet"))) {
+							const resolvedKind = ev.targetType === 2 ? "sheet" : "prism";
+							this.telemetry.targetKind = resolvedKind;
+							this.desiredNonDrTargetKind = resolvedKind;
+						}
 						if (this.telemetry.edmMode === "DR") {
 							this.telemetry.edmMode = "STD";
 							this.telemetry.trackingMode = this.preDrTrackingMode ?? "AUTOLOCK";
@@ -17953,8 +17959,16 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 			this.emitTelemetry();
 		}
 	}
-	async setTargetKind(kind) {
-		this.ftConnectSettingsSyncUntil = Date.now() + 5e3;
+	enqueueFtSettings(task) {
+		const run = this.pendingFtSettingsChain.then(task, task);
+		this.pendingFtSettingsChain = run.then(() => void 0, () => void 0);
+		return run;
+	}
+	setTargetKind(kind) {
+		return this.enqueueFtSettings(() => this.setTargetKindImpl(kind));
+	}
+	async setTargetKindImpl(kind) {
+		this.ftConnectSettingsSyncUntil = Date.now() + 8e3;
 		const prevType = this.ftConnectActiveTargetType;
 		const prevPreDrType = this.preDrFtConnectTargetType;
 		const prevKind = this.telemetry.targetKind;
@@ -17962,12 +17976,11 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 			if (this.telemetry.edmMode === "DR" && this.ftConnectActiveTargetType === 1) {
 				this.telemetry.targetKind = "nonprism";
 				this.emitTelemetry();
-				return true;
+				return this.setEdmModeImpl("DR", this.mode === "android_ftconnect" && this.ftConnectConnected);
 			}
-			this.ftConnectActiveTargetType = 1;
 			this.telemetry.targetKind = "nonprism";
 			this.emitTelemetry();
-			const ok = await this.setEdmMode("DR");
+			const ok = await this.setEdmModeImpl("DR", true);
 			if (!ok) {
 				this.ftConnectActiveTargetType = prevType;
 				this.telemetry.targetKind = prevKind;
@@ -17975,6 +17988,7 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 			}
 			return ok;
 		}
+		this.desiredNonDrTargetKind = kind;
 		const nextType = kind === "sheet" ? 2 : 0;
 		const alreadySameTarget = this.telemetry.edmMode !== "DR" && this.ftConnectActiveTargetType === nextType && this.telemetry.targetKind === kind;
 		this.preDrFtConnectTargetType = nextType;
@@ -17982,7 +17996,7 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 		this.telemetry.targetKind = kind;
 		this.emitTelemetry();
 		if (this.telemetry.edmMode === "DR") {
-			const ok = await this.setEdmMode("STD");
+			const ok = await this.setEdmModeImpl("STD", true);
 			if (!ok) {
 				this.ftConnectActiveTargetType = prevType;
 				this.preDrFtConnectTargetType = prevPreDrType;
@@ -17996,15 +18010,16 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 		try {
 			let appliedType = nextType;
 			if (bridge?.ftConnectSetTargetRpc) {
-				const res = await this.callFtConnectRpc((reqId) => bridge.ftConnectSetTargetRpc(reqId, nextType, this.ftConnectActiveTargetId, this.telemetry.laserPointer, this.telemetry.tracklight), 7500);
+				const res = await this.callFtConnectRpc((reqId) => bridge.ftConnectSetTargetRpc(reqId, nextType, this.ftConnectActiveTargetId, this.telemetry.laserPointer, this.telemetry.tracklight), 12e3);
 				if (res.ok === false) throw new Error(typeof res.error === "string" && res.error ? res.error : "FTConnect ターゲット設定が拒否されました");
 				if (res.targetType === 0 || res.targetType === 2) appliedType = res.targetType;
-				if (res.targetLockMode === 0) {
+				if (res.targetLockMode === 0 && kind === "sheet" && this.telemetry.trackingMode !== "MANUAL") {
 					this.telemetry.trackingMode = "MANUAL";
 					this.telemetry.prismLocked = false;
 				}
 			} else bridge?.ftConnectSetTarget?.(nextType, this.ftConnectActiveTargetId, this.telemetry.laserPointer, this.telemetry.tracklight);
 			this.ftConnectActiveTargetType = appliedType;
+			this.telemetry.targetKind = kind;
 			this.telemetry.lastWarning = void 0;
 			this.log("RX", `FTConnect ターゲット種別設定 -> ${kind === "sheet" ? "反射シート(2)" : "プリズム(0)"}`);
 			this.emitTelemetry();
@@ -18012,7 +18027,7 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 		} catch (err) {
 			this.ftConnectActiveTargetType = prevType;
 			this.preDrFtConnectTargetType = prevPreDrType;
-			this.telemetry.targetKind = prevKind;
+			if (prevKind === "nonprism") this.telemetry.targetKind = prevKind;
 			const msg = err.message;
 			this.telemetry.lastWarning = `ターゲット切替失敗: ${msg}`;
 			this.log("SYS", `FTConnect ターゲット切替エラー: ${msg}`);
@@ -18020,7 +18035,11 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 			return false;
 		}
 	}
-	async setEdmMode(mode) {
+	setEdmMode(mode, forceSync = false) {
+		if (this.mode === "android_ftconnect") return this.enqueueFtSettings(() => this.setEdmModeImpl(mode, forceSync));
+		return this.setEdmModeImpl(mode, forceSync);
+	}
+	async setEdmModeImpl(mode, forceSync = false) {
 		this.ftConnectSettingsSyncUntil = Date.now() + 5500;
 		const prevEdm = this.telemetry.edmMode;
 		const prevTracking = this.telemetry.trackingMode;
@@ -18034,6 +18053,7 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 			if (prevEdm !== "DR") {
 				this.preDrTrackingMode = prevTracking;
 				this.preDrFtConnectTargetType = prevTargetType === 2 ? 2 : 0;
+				if (prevTargetKind === "prism" || prevTargetKind === "sheet") this.desiredNonDrTargetKind = prevTargetKind;
 			}
 			this.telemetry.trackingMode = "MANUAL";
 			this.telemetry.prismLocked = false;
@@ -18045,7 +18065,7 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 				this.preDrTrackingMode = null;
 			}
 			if (this.ftConnectActiveTargetType === 1) this.ftConnectActiveTargetType = this.preDrFtConnectTargetType;
-			this.telemetry.targetKind = this.ftConnectActiveTargetType === 2 ? "sheet" : "prism";
+			this.telemetry.targetKind = this.desiredNonDrTargetKind === "sheet" ? "sheet" : this.ftConnectActiveTargetType === 2 ? "sheet" : "prism";
 		}
 		if (this.mode === "simulator") {
 			this.telemetry.lastWarning = void 0;
@@ -18061,8 +18081,8 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 			const targetType = mode === "DR" ? 1 : this.ftConnectActiveTargetType === 2 ? 2 : 0;
 			const lockMode = mode === "DR" || this.telemetry.trackingMode === "MANUAL" ? 0 : this.telemetry.trackingMode === "FINELOCK" ? 2 : 1;
 			const prevLockMode = prevEdm === "DR" || prevTracking === "MANUAL" ? 0 : prevTracking === "FINELOCK" ? 2 : 1;
-			const targetChanged = prevTargetType !== targetType || prevEdm === "DR" !== (mode === "DR");
-			const lockChanged = prevLockMode !== lockMode;
+			const targetChanged = forceSync || prevTargetType !== targetType || prevEdm === "DR" !== (mode === "DR");
+			const lockChanged = forceSync || prevLockMode !== lockMode;
 			if (!targetChanged && !lockChanged) {
 				this.telemetry.lastWarning = void 0;
 				this.log("TX", `FTConnect EDMモード切替 -> ${mode}`);
@@ -18074,13 +18094,13 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 			const bridge = getAndroidBridge();
 			let succeeded = false;
 			try {
-				if (targetType === 1 && lockChanged) {
-					if (bridge?.ftConnectSetLockModeRpc) await this.callFtConnectRpc((reqId) => bridge.ftConnectSetLockModeRpc(reqId, 0), 7e3);
+				if (targetType === 1 && lockChanged && !targetChanged) {
+					if (bridge?.ftConnectSetLockModeRpc) await this.callFtConnectRpc((reqId) => bridge.ftConnectSetLockModeRpc(reqId, 0), 1e4);
 					else bridge?.ftConnectSetLockMode?.(0);
 				}
 				if (targetChanged) {
 					if (bridge?.ftConnectSetTargetRpc) {
-						const resT = await this.callFtConnectRpc((reqId) => bridge.ftConnectSetTargetRpc(reqId, targetType, this.ftConnectActiveTargetId, this.telemetry.laserPointer, this.telemetry.tracklight), 7500);
+						const resT = await this.callFtConnectRpc((reqId) => bridge.ftConnectSetTargetRpc(reqId, targetType, this.ftConnectActiveTargetId, this.telemetry.laserPointer, this.telemetry.tracklight), 12e3);
 						if (resT.ok === false) throw new Error(typeof resT.error === "string" && resT.error ? resT.error : "FTConnect ターゲット切替に失敗しました");
 						if (resT.targetType === 0 || resT.targetType === 1 || resT.targetType === 2) this.ftConnectActiveTargetType = resT.targetType;
 					} else bridge?.ftConnectSetTarget?.(targetType, this.ftConnectActiveTargetId, this.telemetry.laserPointer, this.telemetry.tracklight);
@@ -18118,7 +18138,10 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 		this.emitTelemetry();
 		return true;
 	}
-	async setTrackingMode(mode) {
+	setTrackingMode(mode) {
+		return this.enqueueFtSettings(() => this.setTrackingModeImpl(mode));
+	}
+	async setTrackingModeImpl(mode) {
 		if (this.telemetry.edmMode === "DR" && mode !== "MANUAL") {
 			const msg = "ノンプリ(DR)モード中は追尾モードへ切替できません（測距モードをプリズムへ変更してください）";
 			this.telemetry.lastWarning = msg;
@@ -19251,13 +19274,32 @@ var TrimbleS5Driver = class TrimbleS5Driver {
 					return this.getTelemetry();
 				}
 			}
-			this.ftConnectSettingsSyncUntil = Math.max(this.ftConnectSettingsSyncUntil, Date.now() + 3e4);
-			this.log("TX", "FTConnect 測距観測 (OBSERVE_VHSD 10500)");
+			try {
+				await this.pendingFtSettingsChain;
+			} catch {}
+			if (myToken === this.measureAbortedToken) {
+				this.telemetry.lastMeasureError = "観測を中止しました";
+				this.telemetry.isMeasuring = false;
+				this.emitTelemetry();
+				return this.getTelemetry();
+			}
+			if (this.telemetry.edmMode === "DR" && this.ftConnectActiveTargetType !== 1) {
+				if (!await this.setEdmMode("DR", true) || myToken === this.measureAbortedToken) {
+					if (myToken === this.measureAbortedToken) this.telemetry.lastMeasureError = "観測を中止しました";
+					else if (!this.telemetry.lastMeasureError) this.telemetry.lastMeasureError = this.telemetry.lastWarning || "ノンプリ(DR)モードへの切替に失敗しました";
+					this.telemetry.isMeasuring = false;
+					this.emitTelemetry();
+					return this.getTelemetry();
+				}
+			}
+			const observeRpcTimeoutMs = this.telemetry.edmMode === "DR" ? 36e3 : 3e4;
+			this.ftConnectSettingsSyncUntil = Math.max(this.ftConnectSettingsSyncUntil, Date.now() + observeRpcTimeoutMs);
+			this.log("TX", `FTConnect 測距観測 (OBSERVE_VHSD 10500 · ${this.telemetry.edmMode}/${this.telemetry.targetKind ?? "prism"})`);
 			try {
 				const res = await this.callFtConnectRpc((reqId) => {
 					this.activeFtObserveReqId = reqId;
 					getAndroidBridge()?.ftConnectObserve?.(reqId, true);
-				}, 3e4);
+				}, observeRpcTimeoutMs);
 				if (myToken === this.measureAbortedToken) {
 					this.telemetry.lastMeasureError = "観測を中止しました";
 					this.telemetry.lastWarning = void 0;
@@ -28428,7 +28470,7 @@ var TargetPrismModal = ({ selectedPrism, ht, htUnset = false, prismPresets, onSe
 		onClick: onClose,
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			onClick: (e) => e.stopPropagation(),
-			className: "w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col",
+			className: "w-full sm:max-w-sm md:max-w-xl rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col",
 			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "bg-[#FEF9C3] text-slate-950 border-b-2 border-[#CA8A04] px-4 py-3 flex items-center justify-between shrink-0",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -28898,6 +28940,31 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 			localStorage.setItem("s5_slew_high_speed_v1", checked ? "1" : "0");
 		} catch {}
 	};
+	const [remoteLayout, setRemoteLayout] = (0, import_react.useState)(() => {
+		if (typeof window === "undefined") return "phone";
+		const w = window.innerWidth;
+		const h = window.innerHeight;
+		if (w >= 600 && h >= 460) return w >= h ? "tablet-landscape" : "tablet-portrait";
+		return "phone";
+	});
+	(0, import_react.useEffect)(() => {
+		const updateLayout = () => {
+			const w = window.innerWidth;
+			const h = window.innerHeight;
+			if (w >= 600 && h >= 460) setRemoteLayout(w >= h ? "tablet-landscape" : "tablet-portrait");
+			else setRemoteLayout("phone");
+		};
+		updateLayout();
+		window.addEventListener("resize", updateLayout);
+		window.addEventListener("orientationchange", updateLayout);
+		return () => {
+			window.removeEventListener("resize", updateLayout);
+			window.removeEventListener("orientationchange", updateLayout);
+		};
+	}, [modal]);
+	const isTabletRemote = remoteLayout !== "phone";
+	const isTabletLandscape = remoteLayout === "tablet-landscape";
+	const isTabletPortrait = remoteLayout === "tablet-portrait";
 	const toggleInvertVa = () => {
 		setInvertVa((prev) => {
 			const next = !prev;
@@ -29083,96 +29150,99 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 		}
 	};
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-		/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 			"aria-label": "TS機器コントロールバー",
-			className: "bg-white text-slate-950 border-t-[3px] border-[#EAB308] px-1.5 py-1 grid grid-cols-6 gap-1 items-center shrink-0 select-none pb-safe",
-			children: [
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => openModal("obs_cfg"),
-					className: "min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconObsSettings, { className: "w-6 h-6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
-						children: "観測設定"
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => openModal("connect"),
-					className: "min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconInstrument, { className: "w-6 h-6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: `absolute -right-1.5 -bottom-0.5 w-3.5 h-3.5 rounded text-[9px] font-black flex items-center justify-center border border-white ${isRealConnected ? "bg-emerald-600 text-white" : connectionMode === "simulator" && isConnected ? "bg-amber-400 text-slate-950" : "bg-red-600 text-white"}`,
-							children: isRealConnected ? "○" : connectionMode === "simulator" && isConnected ? "D" : "×"
+			className: "bg-white text-slate-950 border-t-[3px] border-[#EAB308] px-1.5 md:px-6 py-1 shrink-0 select-none pb-safe",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "grid grid-cols-6 gap-1 md:gap-2 items-center md:max-w-5xl md:mx-auto",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => openModal("obs_cfg"),
+						className: "min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconObsSettings, { className: "w-6 h-6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
+							children: "観測設定"
 						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
-						children: isRealConnected ? "実機接続" : connectionMode === "simulator" && isConnected ? "DEMO" : "未接続"
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => {
-						onUiClick?.();
-						if (telemetry.edmMode === "DR") {
-							onSetTrackingMode("AUTOLOCK");
-							return;
-						}
-						if (!isAutoLock) {
-							onSetTrackingMode("AUTOLOCK");
-							onSearchPrism();
-						} else onSearchPrism();
-					},
-					className: `min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors ${justCaughtPrism ? "bg-emerald-100 ring-2 ring-emerald-500 animate-pulse" : ""}`,
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconAutoLock, { className: `w-6 h-6 ${isAutoLock ? "" : "opacity-65"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: `absolute -right-1.5 -bottom-0.5 w-3.5 h-3.5 rounded text-[9px] font-black flex items-center justify-center border border-white transition-transform ${isLocked ? "bg-emerald-600 text-white" : "bg-red-600 text-white"} ${justCaughtPrism ? "scale-125" : ""}`,
-							children: isLocked ? "○" : "×"
-						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
-						children: justCaughtPrism ? "ロック!" : isAutoLock ? "自動追尾" : "手動視準"
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => openModal("remote"),
-					className: "min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconRemoteDial, { className: "w-6 h-6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
-						children: "リモコン"
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-					type: "button",
-					onClick: () => openModal(modal === "edm" ? null : "edm"),
-					"aria-label": "測距モード切替",
-					"aria-expanded": modal === "edm",
-					className: `min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${modal === "edm" ? "bg-amber-200/90" : telemetry.edmMode === "DR" ? "bg-red-50/70 hover:bg-red-100/70" : "hover:bg-amber-100/70 active:bg-amber-200/70"}`,
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "relative",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconEdmMode, {
-							className: "w-6 h-6",
-							isNonPrism: telemetry.edmMode === "DR"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => openModal("connect"),
+						className: "min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "relative",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconInstrument, { className: "w-6 h-6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `absolute -right-1.5 -bottom-0.5 w-3.5 h-3.5 rounded text-[9px] font-black flex items-center justify-center border border-white ${isRealConnected ? "bg-emerald-600 text-white" : connectionMode === "simulator" && isConnected ? "bg-amber-400 text-slate-950" : "bg-red-600 text-white"}`,
+								children: isRealConnected ? "○" : connectionMode === "simulator" && isConnected ? "D" : "×"
+							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: `absolute -right-2 -bottom-0.5 px-1 rounded text-[8.5px] font-mono font-black leading-tight border border-white ${telemetry.edmMode === "DR" ? "bg-red-600 text-white" : telemetry.edmMode === "TRK" ? "bg-sky-600 text-white" : telemetry.edmMode === "FSTD" ? "bg-amber-500 text-slate-950" : "bg-emerald-600 text-white"}`,
-							children: telemetry.edmMode
+							className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
+							children: isRealConnected ? "実機接続" : connectionMode === "simulator" && isConnected ? "DEMO" : "未接続"
 						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-						className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
-						children: "測距モード"
-					})]
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "min-h-[50px] flex flex-col items-center justify-center gap-1 text-slate-950",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BatteryCharging, { className: `w-5 h-5 ${telemetry.batteryPct <= 20 ? "text-red-700" : telemetry.batteryPct <= 40 ? "text-amber-700" : "text-emerald-700"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-						className: `text-[11px] font-mono font-extrabold leading-none tabular-nums ${telemetry.batteryPct <= 20 ? "text-red-700" : "text-slate-950"}`,
-						children: [telemetry.batteryPct, "%"]
-					})]
-				})
-			]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => {
+							onUiClick?.();
+							if (telemetry.edmMode === "DR") {
+								onSetTrackingMode("AUTOLOCK");
+								return;
+							}
+							if (!isAutoLock) {
+								onSetTrackingMode("AUTOLOCK");
+								onSearchPrism();
+							} else onSearchPrism();
+						},
+						className: `min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors ${justCaughtPrism ? "bg-emerald-100 ring-2 ring-emerald-500 animate-pulse" : ""}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "relative",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconAutoLock, { className: `w-6 h-6 ${isAutoLock ? "" : "opacity-65"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `absolute -right-1.5 -bottom-0.5 w-3.5 h-3.5 rounded text-[9px] font-black flex items-center justify-center border border-white transition-transform ${isLocked ? "bg-emerald-600 text-white" : "bg-red-600 text-white"} ${justCaughtPrism ? "scale-125" : ""}`,
+								children: isLocked ? "○" : "×"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
+							children: justCaughtPrism ? "ロック!" : isAutoLock ? "自動追尾" : "手動視準"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => openModal("remote"),
+						className: "min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 hover:bg-amber-100/70 active:bg-amber-200/70 transition-colors",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconRemoteDial, { className: "w-6 h-6" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
+							children: "リモコン"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => openModal(modal === "edm" ? null : "edm"),
+						"aria-label": "測距モード切替",
+						"aria-expanded": modal === "edm",
+						className: `min-h-[52px] rounded-lg flex flex-col items-center justify-center gap-0.5 transition-colors ${modal === "edm" ? "bg-amber-200/90" : telemetry.edmMode === "DR" ? "bg-red-50/70 hover:bg-red-100/70" : "hover:bg-amber-100/70 active:bg-amber-200/70"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "relative",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconEdmMode, {
+								className: "w-6 h-6",
+								isNonPrism: telemetry.edmMode === "DR"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `absolute -right-2 -bottom-0.5 px-1 rounded text-[8.5px] font-mono font-black leading-tight border border-white ${telemetry.edmMode === "DR" ? "bg-red-600 text-white" : telemetry.edmMode === "TRK" ? "bg-sky-600 text-white" : telemetry.edmMode === "FSTD" ? "bg-amber-500 text-slate-950" : "bg-emerald-600 text-white"}`,
+								children: telemetry.edmMode
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[11px] font-extrabold text-slate-950 leading-none whitespace-nowrap",
+							children: "測距モード"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "min-h-[50px] flex flex-col items-center justify-center gap-1 text-slate-950",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(BatteryCharging, { className: `w-5 h-5 ${telemetry.batteryPct <= 20 ? "text-red-700" : telemetry.batteryPct <= 40 ? "text-amber-700" : "text-emerald-700"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: `text-[11px] font-mono font-extrabold leading-none tabular-nums ${telemetry.batteryPct <= 20 ? "text-red-700" : "text-slate-950"}`,
+							children: [telemetry.batteryPct, "%"]
+						})]
+					})
+				]
+			})
 		}),
 		modal === "remote" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			className: "fixed inset-0 h-[100dvh] z-50 bg-[#F6F5F0] text-slate-950 flex flex-col overflow-hidden",
@@ -29180,7 +29250,7 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 			"aria-label": "リモコン",
 			children: [
 				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "bg-white text-slate-950 border-b-2 border-[#EAB308] px-2 py-1 flex items-center justify-between gap-1 shrink-0",
+					className: `bg-white text-slate-950 border-b-2 border-[#EAB308] flex items-center justify-between shrink-0 ${isTabletRemote ? "px-5 py-2 gap-2" : "px-2 py-1 gap-1"}`,
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
@@ -29191,15 +29261,15 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 								if (compassOpen) setCompassOpen(false);
 								else setModal(null);
 							},
-							className: "h-7 px-2 rounded-md bg-slate-100 hover:bg-slate-200 border border-slate-300 text-[11px] font-extrabold text-slate-950 flex items-center gap-0.5 shrink-0",
-							children: compassOpen ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "戻る" })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "閉じる" })
+							className: `rounded-md bg-slate-100 hover:bg-slate-200 border border-slate-300 font-extrabold text-slate-950 flex items-center shrink-0 ${isTabletRemote ? "h-9 px-3.5 text-sm gap-1.5 rounded-lg" : "h-7 px-2 text-[11px] gap-0.5"}`,
+							children: compassOpen ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: isTabletRemote ? "w-4 h-4 shrink-0" : "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "戻る" })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "閉じる" })
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-xs font-extrabold text-slate-950 tracking-tight truncate",
+							className: `font-extrabold text-slate-950 tracking-tight truncate ${isTabletRemote ? "text-base" : "text-xs"}`,
 							children: compassOpen ? "コンパス旋回" : "サーボリモコン"
 						}),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-1 shrink-0",
+							className: `flex items-center shrink-0 ${isTabletRemote ? "gap-2" : "gap-1"}`,
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								onClick: () => {
@@ -29209,8 +29279,8 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 									setCompassOpen((v) => !v);
 								},
 								"aria-label": compassOpen ? "リモコンに戻る" : "コンパス旋回",
-								className: `h-7 px-1.5 rounded-md border text-[10.5px] font-extrabold flex items-center gap-0.5 transition-colors ${compassOpen ? "bg-sky-600 border-sky-700 text-white" : "bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-900"}`,
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `border font-extrabold flex items-center transition-colors ${isTabletRemote ? "h-9 px-3.5 rounded-lg text-sm gap-1.5" : "h-7 px-1.5 rounded-md text-[10.5px] gap-0.5"} ${compassOpen ? "bg-sky-600 border-sky-700 text-white" : "bg-sky-50 hover:bg-sky-100 border-sky-300 text-sky-900"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: isTabletRemote ? "w-4 h-4 shrink-0" : "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "whitespace-nowrap",
 									children: compassOpen ? "リモコン" : "方位"
 								})]
@@ -29220,1010 +29290,1010 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 									onUiClick?.();
 									onChangeFace();
 								},
-								className: "h-7 px-1.5 rounded-md bg-[#FEF08A] hover:bg-[#FDE047] border border-[#B45309] text-[11px] font-mono font-extrabold text-slate-950 flex items-center gap-0.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["F", telemetry.face] })]
+								className: `bg-[#FEF08A] hover:bg-[#FDE047] border border-[#B45309] font-mono font-extrabold text-slate-950 flex items-center ${isTabletRemote ? "h-9 px-3.5 rounded-lg text-sm gap-1.5" : "h-7 px-1.5 rounded-md text-[11px] gap-0.5"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RefreshCw, { className: isTabletRemote ? "w-4 h-4" : "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["F", telemetry.face] })]
 							})]
 						})
 					]
 				}),
 				!compassOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "px-2.5 pt-1.5 pb-0.5 bg-[#F6F5F0] shrink-0",
+					className: `bg-[#F6F5F0] shrink-0 ${isTabletLandscape ? "px-6 pt-2.5 pb-1" : isTabletPortrait ? "px-5 pt-3 pb-1.5" : "px-2.5 pt-1.5 pb-0.5"}`,
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "w-full max-w-sm mx-auto rounded-xl border-2 border-slate-500 bg-white overflow-hidden font-mono tabular-nums shadow-sm",
-						children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "grid grid-cols-2 border-b border-slate-300 divide-x divide-slate-300",
+						className: `w-full mx-auto rounded-xl border-2 border-slate-500 bg-white overflow-hidden font-mono tabular-nums shadow-sm ${isTabletLandscape ? "max-w-6xl" : isTabletPortrait ? "max-w-3xl" : "max-w-sm"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: isTabletLandscape ? "grid grid-cols-4 divide-x divide-slate-300 border-b-2 border-slate-300" : "",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: isTabletLandscape ? "contents" : "grid grid-cols-2 border-b border-slate-300 divide-x divide-slate-300",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "px-2.5 py-1 flex items-center justify-between gap-1",
+									className: `flex items-center justify-between gap-1 bg-white ${isTabletPortrait ? "px-5 py-2.5" : isTabletLandscape ? "px-4 py-2" : "px-2.5 py-1"}`,
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-sans text-xs font-extrabold text-slate-700",
+										className: `font-sans font-extrabold text-slate-700 ${isTabletRemote ? "text-sm" : "text-xs"}`,
 										children: "HA"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-[15px] sm:text-base font-black text-slate-950 tracking-tight",
+										className: `font-black text-slate-950 tracking-tight ${isTabletPortrait ? "text-2xl" : isTabletLandscape ? "text-lg lg:text-2xl" : "text-[15px] sm:text-base"}`,
 										children: formatDMS(normalizeRad(telemetry.haRad))
 									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "px-2.5 py-1 flex items-center justify-between gap-1",
+									className: `flex items-center justify-between gap-1 bg-white ${isTabletPortrait ? "px-5 py-2.5" : isTabletLandscape ? "px-4 py-2" : "px-2.5 py-1"}`,
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-sans text-xs font-extrabold text-slate-700",
+										className: `font-sans font-extrabold text-slate-700 ${isTabletRemote ? "text-sm" : "text-xs"}`,
 										children: "VA"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-[15px] sm:text-base font-black text-slate-950 tracking-tight",
+										className: `font-black text-slate-950 tracking-tight ${isTabletPortrait ? "text-2xl" : isTabletLandscape ? "text-lg lg:text-2xl" : "text-[15px] sm:text-base"}`,
 										children: formatDMS(normalizeRad(telemetry.vaRad))
+									})]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: isTabletLandscape ? "contents" : "grid grid-cols-2 border-b-2 border-slate-300 divide-x divide-slate-300 bg-sky-50/50",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: `flex items-center justify-between gap-1 bg-sky-50/50 ${isTabletPortrait ? "px-5 py-2.5" : isTabletLandscape ? "px-4 py-2" : "px-2.5 py-1"}`,
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `font-sans font-extrabold text-sky-900 ${isTabletRemote ? "text-sm" : "text-xs"}`,
+										children: "SD"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `font-black text-sky-950 tracking-tight ${isTabletPortrait ? "text-2xl" : isTabletLandscape ? "text-lg lg:text-2xl" : "text-base sm:text-[17px]"}`,
+										children: telemetry.sd > 0 ? `${telemetry.sd.toFixed(3)}m` : "---"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: `flex items-center justify-between gap-1 bg-sky-50/50 ${isTabletPortrait ? "px-5 py-2.5" : isTabletLandscape ? "px-4 py-2" : "px-2.5 py-1"}`,
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `font-sans font-extrabold text-sky-900 ${isTabletRemote ? "text-sm" : "text-xs"}`,
+										children: "HD"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `font-black text-sky-950 tracking-tight ${isTabletPortrait ? "text-2xl" : isTabletLandscape ? "text-lg lg:text-2xl" : "text-base sm:text-[17px]"}`,
+										children: telemetry.hd > 0 ? `${telemetry.hd.toFixed(3)}m` : "---"
+									})]
+								})]
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: `px-3 flex items-center justify-center text-center font-sans font-extrabold leading-snug transition-colors overflow-hidden ${isTabletRemote ? "min-h-[36px] py-1 text-sm" : "min-h-[28px] py-0.5 text-xs sm:text-[13px]"} ${telemetry.lastWarning || telemetry.lastMeasureError ? "bg-red-100 text-red-900" : telemetry.isMeasuring ? "bg-amber-100 text-amber-950" : justCaughtPrism ? "bg-emerald-600 text-white" : remoteObserveMsg ? "bg-emerald-100 text-emerald-950" : isLocked ? "bg-emerald-50 text-emerald-950" : "bg-slate-100 text-slate-900"}`,
+							children: telemetry.isMeasuring ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-amber-950 truncate",
+								children: "測距中...（右下の「中止」で中断可）"
+							}) : telemetry.lastWarning ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-red-900 truncate",
+								children: telemetry.lastWarning
+							}) : telemetry.lastMeasureError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-red-900 truncate",
+								children: telemetry.lastMeasureError
+							}) : remoteObserveMsg ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `truncate ${justCaughtPrism ? "text-white" : "text-emerald-950"}`,
+								children: remoteObserveMsg
+							}) : telemetry.isSearching ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-red-900 truncate",
+								children: "プリズム探索中...（中央タップで中止）"
+							}) : justCaughtPrism ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "truncate",
+								children: "★ プリズムをキャッチしました！（自動追尾ロック中）"
+							}) : isLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-emerald-950 truncate",
+								children: "プリズムキャッチ中（自動追尾ロック）"
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-amber-900 truncate",
+								children: telemetry.trackingMode === "MANUAL" ? "手動視準モード" : "プリズム未ロック"
+							})
+						})]
+					})
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: compassOpen ? `flex-1 min-h-0 flex flex-col items-center justify-start overflow-y-auto overscroll-contain select-none ${isTabletRemote ? "px-6 py-4 gap-3" : "px-2.5 py-1 gap-1"}` : isTabletLandscape ? "flex-1 min-h-0 w-full max-w-6xl mx-auto px-6 py-3 grid grid-cols-[minmax(300px,1fr)_minmax(280px,46%)] grid-rows-[auto_auto] content-center gap-x-6 gap-y-3 overflow-y-auto overscroll-contain select-none" : isTabletPortrait ? "flex-1 min-h-0 w-full max-w-3xl mx-auto px-5 py-2.5 flex flex-col items-stretch justify-between gap-3 overflow-y-auto overscroll-contain select-none" : "flex-1 min-h-0 flex flex-col items-center justify-start px-2.5 py-1 gap-1 overflow-y-auto overscroll-contain select-none",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: compassOpen ? `w-full flex flex-col shrink-0 ${isTabletRemote ? "max-w-xl gap-2.5" : "max-w-sm gap-1"}` : isTabletLandscape ? "w-full flex flex-col gap-3 col-start-1 row-start-1 self-end shrink-0 bg-white/80 rounded-2xl border border-amber-200/90 p-3.5 shadow-2xs" : isTabletPortrait ? "w-full flex flex-col gap-2.5 shrink-0 bg-white/80 rounded-2xl border border-amber-200/90 p-3.5 shadow-2xs" : "w-full max-w-sm flex flex-col gap-1 shrink-0",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: isTabletRemote ? "w-full flex flex-wrap items-center justify-between gap-2 text-xs font-bold shrink-0" : "w-full h-6 flex flex-nowrap items-center justify-center gap-1 overflow-x-auto text-[9.5px] font-bold shrink-0",
+								children: [
+									!TrimbleS5Driver.isAndroidNative() && connectionMode === "simulator" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setModal("connect"),
+										className: `rounded bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 whitespace-nowrap shrink-0 ${isTabletRemote ? "h-9 px-3 rounded-lg" : "h-6 px-1.5"}`,
+										children: "DEMO (接続)"
+									}) : isRealConnected ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `rounded border inline-flex items-center whitespace-nowrap shrink-0 ${isTabletRemote ? "h-9 px-3 rounded-lg" : "h-6 px-1.5"} ${telemetry.s5Verified ? "bg-emerald-50 text-emerald-900 border-emerald-300" : "bg-amber-50 text-amber-900 border-amber-300"}`,
+										children: telemetry.s5Verified ? `実機:${telemetry.instrumentModel || "S5"}` : "BT接続·待機"
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => setModal("connect"),
+										className: `rounded bg-red-50 text-red-800 border border-red-300 whitespace-nowrap shrink-0 ${isTabletRemote ? "h-9 px-3 rounded-lg" : "h-6 px-1.5"}`,
+										children: "未接続 (接続)"
+									}),
+									isTiltExceeded(telemetry, tiltToleranceSec, connectionMode) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `rounded bg-red-50 text-red-800 border border-red-300 inline-flex items-center whitespace-nowrap shrink-0 ${isTabletRemote ? "h-9 px-3 rounded-lg" : "h-6 px-1.5"}`,
+										children: "要整準"
+									}),
+									!compassOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										role: "group",
+										"aria-label": "旋回の向き",
+										className: `inline-flex border border-amber-300 bg-white overflow-hidden font-extrabold shrink-0 ${isTabletRemote ? "h-9 rounded-lg text-xs" : "h-6 rounded text-[9.5px]"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => selectSlewPerspective("ts"),
+											className: `transition-colors whitespace-nowrap ${isTabletRemote ? "px-3.5" : "px-1.5"} ${slewPerspective === "ts" ? "bg-[#FACC15] text-slate-950" : "bg-white text-slate-600 hover:bg-amber-50"}`,
+											children: "TS側"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "button",
+											onClick: () => selectSlewPerspective("mirror"),
+											className: `border-l border-amber-200 transition-colors whitespace-nowrap ${isTabletRemote ? "px-3.5" : "px-1.5"} ${slewPerspective === "mirror" ? "bg-[#FACC15] text-slate-950" : "bg-white text-slate-600 hover:bg-amber-50"}`,
+											children: "ミラー側"
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: toggleInvertVa,
+										className: `border font-bold flex items-center whitespace-nowrap shrink-0 ${isTabletRemote ? "h-9 px-3 rounded-lg text-xs gap-1.5" : "h-6 px-1.5 rounded text-[9.5px] gap-0.5"} ${invertVa ? "bg-[#FACC15] border-[#CA8A04] text-slate-950" : "bg-white border-amber-200 text-slate-700 hover:bg-amber-50"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowUpDown, { className: isTabletRemote ? "w-3.5 h-3.5" : "w-2.5 h-2.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["反転", invertVa ? "ON" : "OFF"] })]
+									})] })
+								]
+							}),
+							connectionMode === "android_ftconnect" && !compassOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "w-full flex flex-col gap-1 shrink-0",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: `flex items-center ${isTabletRemote ? "gap-2" : "gap-1"}`,
+									children: [onAutoCalibrateJoystick && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										disabled: ftCalibRunning || !isRealConnected,
+										onClick: handleRunFtAutoCalibrate,
+										className: `rounded-md bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white font-extrabold whitespace-nowrap shrink-0 ${isTabletRemote ? "h-9 px-3.5 rounded-lg text-xs" : "h-6 px-2 text-[9.5px]"}`,
+										children: ftCalibRunning ? "方向チェック中..." : "旋回方向自動チェック"
+									}), onSelectFtJoystickPreset && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
+										"aria-label": "FTConnect 旋回方向コード配列",
+										value: ftJoystickConfig && ftJoystickConfig.presetId !== "custom" ? ftJoystickConfig.presetId : "custom",
+										onChange: (e) => {
+											const val = e.target.value;
+											if (val !== "custom") {
+												onUiClick?.();
+												onSelectFtJoystickPreset(val);
+											}
+										},
+										className: `flex-1 min-w-0 border border-slate-300 bg-white font-bold text-slate-800 ${isTabletRemote ? "h-9 px-2.5 rounded-lg text-xs" : "h-6 px-1 rounded-md text-[9.5px]"}`,
+										children: [FT_JOYSTICK_PRESETS.map((p) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: p.id,
+											children: p.label
+										}, p.id)), ftJoystickConfig?.presetId === "custom" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
+											value: "custom",
+											children: `自動検出 (上:${ftJoystickConfig.up} 下:${ftJoystickConfig.down} 左:${ftJoystickConfig.left} 右:${ftJoystickConfig.right})`
+										})]
+									})]
+								}), ftCalibMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: `w-full rounded bg-sky-50 border border-sky-200 font-bold text-sky-900 text-center truncate ${isTabletRemote ? "px-3 py-1 text-xs" : "px-1.5 py-0.5 text-[9.5px]"}`,
+									children: ftCalibMsg
+								})]
+							}),
+							!compassOpen && onChangeRemotePointName && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: `w-full flex items-center bg-white border border-slate-300 shadow-2xs shrink-0 ${isTabletRemote ? "gap-2.5 rounded-xl px-3 py-2" : "gap-1 rounded-lg px-1.5 py-0.5"}`,
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `font-extrabold text-slate-700 whitespace-nowrap shrink-0 ${isTabletRemote ? "text-sm" : "text-[10px]"}`,
+										children: "点名"
+									}),
+									onStepRemotePointName && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										"aria-label": "前の点名",
+										onClick: () => {
+											onUiClick?.();
+											onStepRemotePointName(-1);
+										},
+										className: `bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0 ${isTabletRemote ? "w-11 h-11 rounded-lg" : "w-6 h-6 rounded-md"}`,
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Minus, { className: isTabletRemote ? "w-5 h-5" : "w-3 h-3" })
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "text",
+										"aria-label": "観測点名",
+										value: remotePointName ?? "",
+										onChange: (e) => onChangeRemotePointName(e.target.value),
+										placeholder: "P101",
+										className: `flex-1 min-w-0 border font-mono font-extrabold text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-[#CA8A04] ${isTabletRemote ? "h-11 px-3 rounded-lg text-lg" : "h-6 px-1.5 rounded-md text-xs"} ${remotePointNameDuplicate ? "bg-amber-50 border-amber-500 text-amber-950" : "bg-slate-50 border-slate-300 text-slate-950"}`
+									}),
+									remotePointNameDuplicate && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: `font-extrabold text-amber-800 bg-amber-100 border border-amber-400 rounded whitespace-nowrap shrink-0 ${isTabletRemote ? "text-xs px-2 py-1" : "text-[9px] px-1 py-0.5"}`,
+										children: "重複"
+									}),
+									onStepRemotePointName && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										"aria-label": "次の点名",
+										onClick: () => {
+											onUiClick?.();
+											onStepRemotePointName(1);
+										},
+										className: `bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0 ${isTabletRemote ? "w-11 h-11 rounded-lg" : "w-6 h-6 rounded-md"}`,
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, { className: isTabletRemote ? "w-5 h-5" : "w-3 h-3" })
+									})
+								]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: `w-full grid grid-cols-3 shrink-0 ${isTabletRemote ? "gap-2.5" : "gap-1"}`,
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											onUiClick?.();
+											endWedgeHold();
+											setRemoteHtDraft(ht.toFixed(3));
+											setRemoteSubSheet((s) => s === "prism" ? null : "prism");
+										},
+										"aria-expanded": remoteSubSheet === "prism",
+										className: `border flex items-center justify-center transition-colors shadow-2xs ${isTabletRemote ? "min-h-[64px] px-2.5 py-2 rounded-xl gap-2" : "min-h-[34px] px-1 py-0.5 rounded-lg gap-1"} ${selectedPrism.kind === "nonprism" ? "bg-red-50 border-red-400 text-red-950" : remoteSubSheet === "prism" ? "bg-[#FEF08A] border-[#CA8A04] text-slate-950" : "bg-white hover:bg-amber-50 border-slate-300 text-slate-950"}`,
+										children: [selectedPrism.kind === "nonprism" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconNonPrism, { className: isTabletRemote ? "w-5 h-5 shrink-0" : "w-3 h-3 shrink-0" }) : selectedPrism.kind === "sheet" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconSheet, { className: isTabletRemote ? "w-5 h-5 shrink-0" : "w-3 h-3 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconPrism, { className: isTabletRemote ? "w-5 h-5 shrink-0" : "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0 text-left leading-tight",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: `font-extrabold truncate ${isTabletRemote ? "text-[13px]" : "text-[10px]"}`,
+												children: selectedTargetLabel.kindLabel
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: `font-mono font-bold text-slate-600 truncate tabular-nums ${isTabletRemote ? "text-[11px] mt-0.5" : "text-[8.5px]"}`,
+												children: [
+													selectedTargetLabel.constLabel,
+													"·",
+													htUnset ? "--" : `${ht.toFixed(2)}m`
+												]
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											onUiClick?.();
+											setRemoteSubSheet(null);
+											onSetTrackingMode(isAutoLock ? "MANUAL" : "AUTOLOCK");
+										},
+										className: `border flex items-center justify-center transition-colors shadow-2xs ${isTabletRemote ? "min-h-[64px] px-2.5 py-2 rounded-xl gap-2" : "min-h-[34px] px-1 py-0.5 rounded-lg gap-1"} ${isLocked ? "bg-emerald-50 border-emerald-500 text-emerald-950" : isAutoLock ? "bg-[#FEF9C3] border-[#CA8A04] text-slate-950" : "bg-white hover:bg-slate-50 border-slate-300 text-slate-700"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "relative shrink-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconAutoLock, { className: `${isTabletRemote ? "w-5 h-5" : "w-3 h-3"} ${isAutoLock ? "" : "opacity-60"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `absolute -right-0.5 -bottom-0.5 rounded-full border border-white ${isTabletRemote ? "w-2.5 h-2.5" : "w-1.5 h-1.5"} ${isLocked ? "bg-emerald-500" : isAutoLock ? "bg-amber-500" : "bg-slate-400"}` })]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0 text-left leading-tight",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: `font-extrabold truncate ${isTabletRemote ? "text-[13px]" : "text-[10px]"}`,
+												children: "自動追尾"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: `font-extrabold truncate ${isTabletRemote ? "text-[11px] mt-0.5" : "text-[8.5px]"}`,
+												children: isLocked ? "ロック○" : isAutoLock ? "ON" : "手動"
+											})]
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											onUiClick?.();
+											endWedgeHold();
+											setRemoteSubSheet((s) => s === "edm" ? null : "edm");
+										},
+										"aria-expanded": remoteSubSheet === "edm",
+										className: `border flex items-center justify-center transition-colors shadow-2xs ${isTabletRemote ? "min-h-[64px] px-2.5 py-2 rounded-xl gap-2" : "min-h-[34px] px-1 py-0.5 rounded-lg gap-1"} ${telemetry.edmMode === "DR" ? "bg-red-50 border-red-400 text-red-950" : remoteSubSheet === "edm" ? "bg-[#FEF08A] border-[#CA8A04] text-slate-950" : "bg-white hover:bg-amber-50 border-slate-300 text-slate-950"}`,
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconEdmMode, {
+											className: isTabletRemote ? "w-5 h-5 shrink-0" : "w-3 h-3 shrink-0",
+											isNonPrism: telemetry.edmMode === "DR"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0 text-left leading-tight",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: `font-extrabold truncate ${isTabletRemote ? "text-[13px]" : "text-[10px]"}`,
+												children: edmShortName
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: `font-mono font-black truncate ${isTabletRemote ? "text-[11px] mt-0.5" : "text-[8.5px]"}`,
+												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: `px-1 rounded ${telemetry.edmMode === "DR" ? "bg-red-600 text-white" : telemetry.edmMode === "TRK" ? "bg-sky-600 text-white" : telemetry.edmMode === "FSTD" ? "bg-amber-500 text-slate-950" : "bg-emerald-600 text-white"}`,
+													children: telemetry.edmMode
+												})
+											})]
+										})]
+									})
+								]
+							})
+						]
+					}), compassOpen ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: `w-full rounded-2xl bg-white border-2 border-[#EAB308] space-y-2.5 shadow-sm text-xs ${isTabletRemote ? "max-w-xl p-5" : "max-w-sm p-3"}`,
+						children: [
+							compassPermState === "prompt" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleRequestCompassPermission,
+								className: "w-full min-h-[44px] rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "スマホのコンパスセンサーを許可する" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-3",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "relative w-[132px] h-[132px] shrink-0",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+										viewBox: "0 0 140 140",
+										className: "w-full h-full",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+												cx: "70",
+												cy: "70",
+												r: "64",
+												fill: "#FFFBEB",
+												stroke: "#CA8A04",
+												strokeWidth: "2.5"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+												cx: "70",
+												cy: "70",
+												r: "48",
+												fill: "#FFFFFF",
+												stroke: "#E2E8F0",
+												strokeWidth: "1.2"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+												x: "70",
+												y: "17",
+												textAnchor: "middle",
+												fontSize: "11",
+												fontWeight: "900",
+												fill: "#DC2626",
+												children: "N"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+												x: "125",
+												y: "74",
+												textAnchor: "middle",
+												fontSize: "10",
+												fontWeight: "800",
+												fill: "#475569",
+												children: "E"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+												x: "70",
+												y: "131",
+												textAnchor: "middle",
+												fontSize: "10",
+												fontWeight: "800",
+												fill: "#475569",
+												children: "S"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+												x: "15",
+												y: "74",
+												textAnchor: "middle",
+												fontSize: "10",
+												fontWeight: "800",
+												fill: "#475569",
+												children: "W"
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
+												transform: `rotate(${currentWorldAzDeg} 70 70)`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+													x1: "70",
+													y1: "70",
+													x2: "70",
+													y2: "24",
+													stroke: "#D97706",
+													strokeWidth: "2.5",
+													strokeDasharray: "4 2.5",
+													strokeLinecap: "round"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+													cx: "70",
+													cy: "24",
+													r: "4",
+													fill: "#FACC15",
+													stroke: "#92400E",
+													strokeWidth: "1.5"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
+												transform: `rotate(${targetWorldAzDeg} 70 70)`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+													x1: "70",
+													y1: "70",
+													x2: "70",
+													y2: "22",
+													stroke: "#DC2626",
+													strokeWidth: "3",
+													strokeLinecap: "round"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polygon", {
+													points: "70,14 75.5,25 64.5,25",
+													fill: "#DC2626"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
+												transform: `rotate(${effectivePhoneHeadingDeg} 70 70)`,
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+													x1: "70",
+													y1: "70",
+													x2: "70",
+													y2: "34",
+													stroke: "#0284C7",
+													strokeWidth: "3",
+													strokeLinecap: "round"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polygon", {
+													points: "70,27 74.5,36 65.5,36",
+													fill: "#0284C7"
+												})]
+											}),
+											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+												cx: "70",
+												cy: "70",
+												r: "5",
+												fill: "#0F172A",
+												stroke: "#FFFFFF",
+												strokeWidth: "1.5"
+											})
+										]
+									})
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex-1 min-w-0 space-y-1.5 font-mono tabular-nums text-[11px]",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center justify-between border-b border-amber-100 pb-1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-sans font-bold text-sky-800",
+												children: "スマホ方位"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "text-sm font-extrabold text-sky-900",
+												children: [effectivePhoneHeadingDeg.toFixed(1), "°"]
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center justify-between border-b border-amber-100 pb-1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-sans font-bold text-red-700",
+												children: "旋回目標HA"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "text-sm font-extrabold text-red-700",
+												children: [(targetCompassHaRad * 180 / Math.PI).toFixed(1), "°"]
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center justify-between",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-sans font-bold text-amber-800",
+												children: "現在TS方位"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "font-extrabold text-slate-800",
+												children: [currentWorldAzDeg.toFixed(1), "°"]
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "text-[10px] font-sans font-bold text-slate-500 flex flex-wrap gap-x-2",
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-sky-700",
+													children: "■スマホ"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-red-600",
+													children: "▲旋回先"
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+													className: "text-amber-700",
+													children: "●現在TS"
+												})
+											]
+										})
+									]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "space-y-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+									className: "text-[10.5px] font-bold text-slate-600",
+									children: "スマホの向け方"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "grid grid-cols-2 gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => {
+											onUiClick?.();
+											setCompassAimMode("toward_ts");
+										},
+										className: `min-h-[38px] px-2 rounded-lg border text-[11px] font-extrabold ${compassAimMode === "toward_ts" ? "bg-[#FACC15] border-[#CA8A04] text-slate-950" : "bg-slate-50 border-slate-300 text-slate-700"}`,
+										children: "ミラー側 (+180°)"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => {
+											onUiClick?.();
+											setCompassAimMode("same_dir");
+										},
+										className: `min-h-[38px] px-2 rounded-lg border text-[11px] font-extrabold ${compassAimMode === "same_dir" ? "bg-[#FACC15] border-[#CA8A04] text-slate-950" : "bg-slate-50 border-slate-300 text-slate-700"}`,
+										children: "TS側 (0°)"
 									})]
 								})]
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "grid grid-cols-2 border-b-2 border-slate-300 divide-x divide-slate-300 bg-sky-50/50",
+								className: "rounded-xl bg-amber-50/70 border border-amber-200 p-2 space-y-1.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "px-2.5 py-1 flex items-center justify-between gap-1",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-sans text-xs font-extrabold text-sky-900",
-										children: "SD"
+									className: "flex items-center justify-between text-[10.5px]",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-bold text-slate-700",
+										children: [
+											"方位補正 (",
+											stationOriented ? "座標北基準" : "任意基準",
+											")"
+										]
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-base sm:text-[17px] font-black text-sky-950 tracking-tight",
-										children: telemetry.sd > 0 ? `${telemetry.sd.toFixed(3)}m` : "---"
+										className: "font-mono font-extrabold text-[#92400E]",
+										children: compassOffsetDeg >= 0 ? `+${compassOffsetDeg.toFixed(1)}°` : `${compassOffsetDeg.toFixed(1)}°`
 									})]
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "px-2.5 py-1 flex items-center justify-between gap-1",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "font-sans text-xs font-extrabold text-sky-900",
-										children: "HD"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-base sm:text-[17px] font-black text-sky-950 tracking-tight",
-										children: telemetry.hd > 0 ? `${telemetry.hd.toFixed(3)}m` : "---"
+									className: "flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: handleCalibrateCompassOffset,
+										className: "flex-1 min-h-[34px] px-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-extrabold text-slate-900",
+										children: "現在TS向きで基準補正"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										onClick: () => {
+											onUiClick?.();
+											saveCompassOffset(0);
+										},
+										"aria-label": "方位補正を0にリセット",
+										className: "min-h-[34px] px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-bold text-slate-700 flex items-center gap-1",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RotateCcw, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "0°" })]
 									})]
 								})]
 							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: `min-h-[28px] px-2.5 py-0.5 flex items-center justify-center text-center text-xs sm:text-[13px] font-sans font-extrabold leading-snug transition-colors overflow-hidden ${telemetry.lastWarning || telemetry.lastMeasureError ? "bg-red-100 text-red-900" : telemetry.isMeasuring ? "bg-amber-100 text-amber-950" : justCaughtPrism ? "bg-emerald-600 text-white" : remoteObserveMsg ? "bg-emerald-100 text-emerald-950" : isLocked ? "bg-emerald-50 text-emerald-950" : "bg-slate-100 text-slate-900"}`,
-								children: telemetry.isMeasuring ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-amber-950 truncate",
-									children: "測距中...（右下の「中止」で中断可）"
-								}) : telemetry.lastWarning ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-red-900 truncate",
-									children: telemetry.lastWarning
-								}) : telemetry.lastMeasureError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-red-900 truncate",
-									children: telemetry.lastMeasureError
-								}) : remoteObserveMsg ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: `truncate ${justCaughtPrism ? "text-white" : "text-emerald-950"}`,
-									children: remoteObserveMsg
-								}) : telemetry.isSearching ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-red-900 truncate",
-									children: "プリズム探索中...（中央タップで中止）"
-								}) : justCaughtPrism ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "truncate",
-									children: "★ プリズムをキャッチしました！（自動追尾ロック中）"
-								}) : isLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-emerald-950 truncate",
-									children: "プリズムキャッチ中（自動追尾ロック）"
-								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-amber-900 truncate",
-									children: telemetry.trackingMode === "MANUAL" ? "手動視準モード" : "プリズム未ロック"
-								})
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between gap-2 text-[11px]",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "checkbox",
+										checked: compassKeepVa,
+										onChange: (e) => setCompassKeepVa(e.target.checked),
+										className: "w-4 h-4 accent-[#CA8A04]"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "現在鉛直角を維持" })]
+								}), telemetry.edmMode !== "DR" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
+									className: "flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+										type: "checkbox",
+										checked: compassSearchAfter,
+										onChange: (e) => setCompassSearchAfter(e.target.checked),
+										className: "w-4 h-4 accent-[#CA8A04]"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "旋回後サーチ" })]
+								})]
+							}),
+							compassHeadingDeg === null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "rounded-xl bg-slate-50 border border-slate-200 p-2 space-y-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center justify-between text-[10.5px] font-bold text-slate-600",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "コンパス待機中 (テスト方位入力可)" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "font-mono text-slate-900",
+										children: [compassTestDeg, "°"]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+									type: "range",
+									min: 0,
+									max: 359,
+									value: compassTestDeg,
+									onChange: (e) => setCompassTestDeg(Number(e.target.value)),
+									className: "w-full accent-[#CA8A04]"
+								})]
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "text-[10.5px] font-bold text-emerald-700 text-center",
+								children: [
+									"電子コンパス受信中 (",
+									compassAbsolute ? "真北/磁北絶対角" : "相対角",
+									")"
+								]
+							}),
+							compassStatusMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-[11px] font-bold text-emerald-900 text-center",
+								children: compassStatusMsg
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: compassSlewing || telemetry.isSlewing,
+								onClick: handleExecuteCompassSlew,
+								className: "w-full min-h-[46px] rounded-xl bg-[#FACC15] hover:bg-[#EAB308] active:bg-[#CA8A04] disabled:opacity-55 border-2 border-[#CA8A04] text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: compassSlewing || telemetry.isSlewing ? "旋回中..." : compassSearchAfter && telemetry.edmMode !== "DR" ? "スマホ方向へ旋回＋サーチ" : "TSをスマホ方向へ旋回" })]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									onUiClick?.();
+									setCompassOpen(false);
+								},
+								className: "w-full min-h-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-extrabold text-xs flex items-center justify-center gap-1.5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "リモコンに戻る" })]
 							})
 						]
-					})
-				}),
-				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "flex-1 min-h-0 flex flex-col items-center justify-start px-2.5 py-1 gap-1 overflow-y-auto overscroll-contain select-none",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "w-full max-w-sm h-6 flex flex-nowrap items-center justify-center gap-1 overflow-x-auto text-[9.5px] font-bold shrink-0",
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: isTabletLandscape ? "w-full h-[min(66dvh,480px)] min-h-[260px] [container-type:size] flex items-center justify-center touch-none select-none col-start-2 row-start-1 row-span-2" : isTabletPortrait ? "flex-1 min-h-[280px] w-full [container-type:size] flex items-center justify-center touch-none select-none py-1" : "flex-1 min-h-[210px] w-full max-w-sm [container-type:size] flex items-end justify-center touch-none select-none",
+						onContextMenu: (e) => e.preventDefault(),
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `relative select-none shrink-0 touch-none ${isTabletLandscape ? "w-[min(96cqw,96cqh,480px)] h-[min(96cqw,96cqh,480px)]" : isTabletPortrait ? "w-[min(92cqw,96cqh,500px)] h-[min(92cqw,96cqh,500px)]" : "w-[min(94cqw,99cqh,348px)] h-[min(94cqw,99cqh,348px)]"}`,
 							children: [
-								!TrimbleS5Driver.isAndroidNative() && connectionMode === "simulator" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setModal("connect"),
-									className: "h-6 px-1.5 rounded bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100 whitespace-nowrap shrink-0",
-									children: "DEMO (接続)"
-								}) : isRealConnected ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: `h-6 px-1.5 rounded border inline-flex items-center whitespace-nowrap shrink-0 ${telemetry.s5Verified ? "bg-emerald-50 text-emerald-900 border-emerald-300" : "bg-amber-50 text-amber-900 border-amber-300"}`,
-									children: telemetry.s5Verified ? `実機:${telemetry.instrumentModel || "S5"}` : "BT接続·待機"
-								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => setModal("connect"),
-									className: "h-6 px-1.5 rounded bg-red-50 text-red-800 border border-red-300 whitespace-nowrap shrink-0",
-									children: "未接続 (接続)"
+								justCaughtPrism && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									role: "status",
+									className: "pointer-events-none absolute -top-1 left-1/2 -translate-x-1/2 z-20 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white border border-emerald-800 shadow-md flex items-center gap-1 text-[10px] font-black whitespace-nowrap",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "プリズムをキャッチ！（ロック中）" })]
 								}),
-								isTiltExceeded(telemetry, tiltToleranceSec, connectionMode) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "h-6 px-1.5 rounded bg-red-50 text-red-800 border border-red-300 inline-flex items-center whitespace-nowrap shrink-0",
-									children: "要整準"
-								}),
-								!compassOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									role: "group",
-									"aria-label": "旋回の向き",
-									className: "inline-flex h-6 rounded border border-amber-300 bg-white overflow-hidden text-[9.5px] font-extrabold shrink-0",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								[
+									{
+										key: "diag-ul",
+										label: "左上旋回",
+										pos: "top-0 left-0",
+										ha: -diagHa,
+										va: -diagVa,
+										sHa: -diagStepHa,
+										sVa: -diagStepVa,
+										Icon: ArrowUpLeft
+									},
+									{
+										key: "diag-ur",
+										label: "右上旋回",
+										pos: "top-0 right-0",
+										ha: diagHa,
+										va: -diagVa,
+										sHa: diagStepHa,
+										sVa: -diagStepVa,
+										Icon: ArrowUpRight
+									},
+									{
+										key: "diag-dl",
+										label: "左下旋回",
+										pos: "bottom-0 left-0",
+										ha: -diagHa,
+										va: diagVa,
+										sHa: -diagStepHa,
+										sVa: diagStepVa,
+										Icon: ArrowDownLeft
+									},
+									{
+										key: "diag-dr",
+										label: "右下旋回",
+										pos: "bottom-0 right-0",
+										ha: diagHa,
+										va: diagVa,
+										sHa: diagStepHa,
+										sVa: diagStepVa,
+										Icon: ArrowDownRight
+									}
+								].map(({ key, label, pos, ha, va, sHa, sVa, Icon }) => {
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 										type: "button",
-										onClick: () => selectSlewPerspective("ts"),
-										className: `px-1.5 transition-colors whitespace-nowrap ${slewPerspective === "ts" ? "bg-[#FACC15] text-slate-950" : "bg-white text-slate-600 hover:bg-amber-50"}`,
-										children: "TS側"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-										type: "button",
-										onClick: () => selectSlewPerspective("mirror"),
-										className: `px-1.5 border-l border-amber-200 transition-colors whitespace-nowrap ${slewPerspective === "mirror" ? "bg-[#FACC15] text-slate-950" : "bg-white text-slate-600 hover:bg-amber-50"}`,
-										children: "ミラー側"
-									})]
-								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: toggleInvertVa,
-									className: `h-6 px-1.5 rounded border text-[9.5px] font-bold flex items-center gap-0.5 whitespace-nowrap shrink-0 ${invertVa ? "bg-[#FACC15] border-[#CA8A04] text-slate-950" : "bg-white border-amber-200 text-slate-700 hover:bg-amber-50"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowUpDown, { className: "w-2.5 h-2.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["反転", invertVa ? "ON" : "OFF"] })]
-								})] })
-							]
-						}),
-						connectionMode === "android_ftconnect" && !compassOpen && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "w-full max-w-sm flex flex-col gap-0.5 shrink-0",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "flex items-center gap-1",
-								children: [onAutoCalibrateJoystick && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									disabled: ftCalibRunning || !isRealConnected,
-									onClick: handleRunFtAutoCalibrate,
-									className: "h-6 px-2 rounded-md bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white text-[9.5px] font-extrabold whitespace-nowrap shrink-0",
-									children: ftCalibRunning ? "方向チェック中..." : "旋回方向自動チェック"
-								}), onSelectFtJoystickPreset && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", {
-									"aria-label": "FTConnect 旋回方向コード配列",
-									value: ftJoystickConfig && ftJoystickConfig.presetId !== "custom" ? ftJoystickConfig.presetId : "custom",
-									onChange: (e) => {
-										const val = e.target.value;
-										if (val !== "custom") {
-											onUiClick?.();
-											onSelectFtJoystickPreset(val);
-										}
-									},
-									className: "flex-1 min-w-0 h-6 px-1 rounded-md border border-slate-300 bg-white text-[9.5px] font-bold text-slate-800",
-									children: [FT_JOYSTICK_PRESETS.map((p) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: p.id,
-										children: p.label
-									}, p.id)), ftJoystickConfig?.presetId === "custom" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", {
-										value: "custom",
-										children: `自動検出 (上:${ftJoystickConfig.up} 下:${ftJoystickConfig.down} 左:${ftJoystickConfig.left} 右:${ftJoystickConfig.right})`
-									})]
-								})]
-							}), ftCalibMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "w-full px-1.5 py-0.5 rounded bg-sky-50 border border-sky-200 text-[9.5px] font-bold text-sky-900 text-center truncate",
-								children: ftCalibMsg
-							})]
-						}),
-						!compassOpen && onChangeRemotePointName && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "w-full max-w-sm flex items-center gap-1 bg-white rounded-lg border border-slate-300 px-1.5 py-0.5 shadow-2xs shrink-0",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[10px] font-extrabold text-slate-700 whitespace-nowrap shrink-0",
-									children: "点名"
-								}),
-								onStepRemotePointName && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									"aria-label": "前の点名",
-									onClick: () => {
-										onUiClick?.();
-										onStepRemotePointName(-1);
-									},
-									className: "w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Minus, { className: "w-3 h-3" })
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-									type: "text",
-									"aria-label": "観測点名",
-									value: remotePointName ?? "",
-									onChange: (e) => onChangeRemotePointName(e.target.value),
-									placeholder: "P101",
-									className: `flex-1 min-w-0 h-6 px-1.5 rounded-md border font-mono font-extrabold text-xs text-center tabular-nums focus:outline-none focus:ring-2 focus:ring-[#CA8A04] ${remotePointNameDuplicate ? "bg-amber-50 border-amber-500 text-amber-950" : "bg-slate-50 border-slate-300 text-slate-950"}`
-								}),
-								remotePointNameDuplicate && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[9px] font-extrabold text-amber-800 bg-amber-100 border border-amber-400 px-1 py-0.5 rounded whitespace-nowrap shrink-0",
-									children: "重複"
-								}),
-								onStepRemotePointName && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									"aria-label": "次の点名",
-									onClick: () => {
-										onUiClick?.();
-										onStepRemotePointName(1);
-									},
-									className: "w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 active:bg-amber-200 border border-slate-300 flex items-center justify-center text-slate-900 shrink-0",
-									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, { className: "w-3 h-3" })
-								})
-							]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "w-full max-w-sm grid grid-cols-3 gap-1 shrink-0",
-							children: [
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => {
-										onUiClick?.();
-										endWedgeHold();
-										setRemoteHtDraft(ht.toFixed(3));
-										setRemoteSubSheet((s) => s === "prism" ? null : "prism");
-									},
-									"aria-expanded": remoteSubSheet === "prism",
-									className: `min-h-[34px] px-1 py-0.5 rounded-lg border flex items-center justify-center gap-1 transition-colors shadow-2xs ${selectedPrism.kind === "nonprism" ? "bg-red-50 border-red-400 text-red-950" : remoteSubSheet === "prism" ? "bg-[#FEF08A] border-[#CA8A04] text-slate-950" : "bg-white hover:bg-amber-50 border-slate-300 text-slate-950"}`,
-									children: [selectedPrism.kind === "nonprism" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconNonPrism, { className: "w-3 h-3 shrink-0" }) : selectedPrism.kind === "sheet" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconSheet, { className: "w-3 h-3 shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconPrism, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "min-w-0 text-left leading-tight",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "text-[10px] font-extrabold truncate",
-											children: selectedTargetLabel.kindLabel
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											className: "text-[8.5px] font-mono font-bold text-slate-600 truncate tabular-nums",
-											children: [
-												selectedTargetLabel.constLabel,
-												"·",
-												htUnset ? "--" : `${ht.toFixed(2)}m`
-											]
-										})]
-									})]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => {
-										onUiClick?.();
-										setRemoteSubSheet(null);
-										onSetTrackingMode(isAutoLock ? "MANUAL" : "AUTOLOCK");
-									},
-									className: `min-h-[34px] px-1 py-0.5 rounded-lg border flex items-center justify-center gap-1 transition-colors shadow-2xs ${isLocked ? "bg-emerald-50 border-emerald-500 text-emerald-950" : isAutoLock ? "bg-[#FEF9C3] border-[#CA8A04] text-slate-950" : "bg-white hover:bg-slate-50 border-slate-300 text-slate-700"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "relative shrink-0",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconAutoLock, { className: `w-3 h-3 ${isAutoLock ? "" : "opacity-60"}` }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `absolute -right-0.5 -bottom-0.5 w-1.5 h-1.5 rounded-full border border-white ${isLocked ? "bg-emerald-500" : isAutoLock ? "bg-amber-500" : "bg-slate-400"}` })]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "min-w-0 text-left leading-tight",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "text-[10px] font-extrabold truncate",
-											children: "自動追尾"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "text-[8.5px] font-extrabold truncate",
-											children: isLocked ? "ロック○" : isAutoLock ? "ON" : "手動"
-										})]
-									})]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => {
-										onUiClick?.();
-										endWedgeHold();
-										setRemoteSubSheet((s) => s === "edm" ? null : "edm");
-									},
-									"aria-expanded": remoteSubSheet === "edm",
-									className: `min-h-[34px] px-1 py-0.5 rounded-lg border flex items-center justify-center gap-1 transition-colors shadow-2xs ${telemetry.edmMode === "DR" ? "bg-red-50 border-red-400 text-red-950" : remoteSubSheet === "edm" ? "bg-[#FEF08A] border-[#CA8A04] text-slate-950" : "bg-white hover:bg-amber-50 border-slate-300 text-slate-950"}`,
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconEdmMode, {
-										className: "w-3 h-3 shrink-0",
-										isNonPrism: telemetry.edmMode === "DR"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "min-w-0 text-left leading-tight",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "text-[10px] font-extrabold truncate",
-											children: edmShortName
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-											className: "text-[8.5px] font-mono font-black truncate",
-											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-												className: `px-1 rounded ${telemetry.edmMode === "DR" ? "bg-red-600 text-white" : telemetry.edmMode === "TRK" ? "bg-sky-600 text-white" : telemetry.edmMode === "FSTD" ? "bg-amber-500 text-slate-950" : "bg-emerald-600 text-white"}`,
-												children: telemetry.edmMode
-											})
-										})]
-									})]
-								})
-							]
-						}),
-						compassOpen ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "w-full max-w-sm rounded-2xl bg-white border-2 border-[#EAB308] p-3 space-y-2.5 shadow-sm text-xs",
-							children: [
-								compassPermState === "prompt" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: handleRequestCompassPermission,
-									className: "w-full min-h-[44px] rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-extrabold text-xs flex items-center justify-center gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "スマホのコンパスセンサーを許可する" })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center gap-3",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "relative w-[132px] h-[132px] shrink-0",
-										children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
-											viewBox: "0 0 140 140",
-											className: "w-full h-full",
-											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
-													cx: "70",
-													cy: "70",
-													r: "64",
-													fill: "#FFFBEB",
-													stroke: "#CA8A04",
-													strokeWidth: "2.5"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
-													cx: "70",
-													cy: "70",
-													r: "48",
-													fill: "#FFFFFF",
-													stroke: "#E2E8F0",
-													strokeWidth: "1.2"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "70",
-													y: "17",
-													textAnchor: "middle",
-													fontSize: "11",
-													fontWeight: "900",
-													fill: "#DC2626",
-													children: "N"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "125",
-													y: "74",
-													textAnchor: "middle",
-													fontSize: "10",
-													fontWeight: "800",
-													fill: "#475569",
-													children: "E"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "70",
-													y: "131",
-													textAnchor: "middle",
-													fontSize: "10",
-													fontWeight: "800",
-													fill: "#475569",
-													children: "S"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "15",
-													y: "74",
-													textAnchor: "middle",
-													fontSize: "10",
-													fontWeight: "800",
-													fill: "#475569",
-													children: "W"
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
-													transform: `rotate(${currentWorldAzDeg} 70 70)`,
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
-														x1: "70",
-														y1: "70",
-														x2: "70",
-														y2: "24",
-														stroke: "#D97706",
-														strokeWidth: "2.5",
-														strokeDasharray: "4 2.5",
-														strokeLinecap: "round"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
-														cx: "70",
-														cy: "24",
-														r: "4",
-														fill: "#FACC15",
-														stroke: "#92400E",
-														strokeWidth: "1.5"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
-													transform: `rotate(${targetWorldAzDeg} 70 70)`,
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
-														x1: "70",
-														y1: "70",
-														x2: "70",
-														y2: "22",
-														stroke: "#DC2626",
-														strokeWidth: "3",
-														strokeLinecap: "round"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polygon", {
-														points: "70,14 75.5,25 64.5,25",
-														fill: "#DC2626"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
-													transform: `rotate(${effectivePhoneHeadingDeg} 70 70)`,
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
-														x1: "70",
-														y1: "70",
-														x2: "70",
-														y2: "34",
-														stroke: "#0284C7",
-														strokeWidth: "3",
-														strokeLinecap: "round"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polygon", {
-														points: "70,27 74.5,36 65.5,36",
-														fill: "#0284C7"
-													})]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
-													cx: "70",
-													cy: "70",
-													r: "5",
-													fill: "#0F172A",
-													stroke: "#FFFFFF",
-													strokeWidth: "1.5"
-												})
-											]
+										"aria-label": label,
+										onPointerDown: (e) => {
+											e.preventDefault();
+											try {
+												e.currentTarget.setPointerCapture?.(e.pointerId);
+											} catch {}
+											startWedgeHold(key, diagStage, ha, va, sHa, sVa, e.pointerId);
+										},
+										onPointerUp: (e) => endWedgeHold(e.pointerId),
+										onPointerCancel: (e) => endWedgeHold(e.pointerId),
+										onContextMenu: (e) => e.preventDefault(),
+										className: `absolute ${pos} z-10 border-2 flex items-center justify-center shadow-sm transition-colors touch-none select-none ${isTabletRemote ? "w-14 h-14 rounded-2xl" : "w-11 h-11 rounded-xl"} ${activeWedgeKey === key ? diagStage === "high" ? "bg-orange-600 border-orange-800 text-white" : "bg-[#F59E0B] border-[#78350F] text-slate-950" : diagStage === "high" ? "bg-amber-100 hover:bg-amber-200 border-orange-500 text-orange-950" : "bg-[#FEF9C3] hover:bg-[#FEF08A] border-[#B45309] text-slate-950"}`,
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, {
+											className: `${isTabletRemote ? "w-6 h-6" : "w-5 h-5"} pointer-events-none`,
+											strokeWidth: 2.6
 										})
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex-1 min-w-0 space-y-1.5 font-mono tabular-nums text-[11px]",
-										children: [
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex items-center justify-between border-b border-amber-100 pb-1",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "font-sans font-bold text-sky-800",
-													children: "スマホ方位"
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "text-sm font-extrabold text-sky-900",
-													children: [effectivePhoneHeadingDeg.toFixed(1), "°"]
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex items-center justify-between border-b border-amber-100 pb-1",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "font-sans font-bold text-red-700",
-													children: "旋回目標HA"
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "text-sm font-extrabold text-red-700",
-													children: [(targetCompassHaRad * 180 / Math.PI).toFixed(1), "°"]
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "flex items-center justify-between",
-												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-													className: "font-sans font-bold text-amber-800",
-													children: "現在TS方位"
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-													className: "font-extrabold text-slate-800",
-													children: [currentWorldAzDeg.toFixed(1), "°"]
-												})]
-											}),
-											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-												className: "text-[10px] font-sans font-bold text-slate-500 flex flex-wrap gap-x-2",
-												children: [
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														className: "text-sky-700",
-														children: "■スマホ"
-													}),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														className: "text-red-600",
-														children: "▲旋回先"
-													}),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-														className: "text-amber-700",
-														children: "●現在TS"
-													})
-												]
-											})
-										]
-									})]
+									}, key);
 								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "space-y-1",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-										className: "text-[10.5px] font-bold text-slate-600",
-										children: "スマホの向け方"
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "grid grid-cols-2 gap-1.5",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											onClick: () => {
-												onUiClick?.();
-												setCompassAimMode("toward_ts");
-											},
-											className: `min-h-[38px] px-2 rounded-lg border text-[11px] font-extrabold ${compassAimMode === "toward_ts" ? "bg-[#FACC15] border-[#CA8A04] text-slate-950" : "bg-slate-50 border-slate-300 text-slate-700"}`,
-											children: "ミラー側 (+180°)"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											onClick: () => {
-												onUiClick?.();
-												setCompassAimMode("same_dir");
-											},
-											className: `min-h-[38px] px-2 rounded-lg border text-[11px] font-extrabold ${compassAimMode === "same_dir" ? "bg-[#FACC15] border-[#CA8A04] text-slate-950" : "bg-slate-50 border-slate-300 text-slate-700"}`,
-											children: "TS側 (0°)"
-										})]
-									})]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "rounded-xl bg-amber-50/70 border border-amber-200 p-2 space-y-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center justify-between text-[10.5px]",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "font-bold text-slate-700",
-											children: [
-												"方位補正 (",
-												stationOriented ? "座標北基準" : "任意基準",
-												")"
-											]
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "font-mono font-extrabold text-[#92400E]",
-											children: compassOffsetDeg >= 0 ? `+${compassOffsetDeg.toFixed(1)}°` : `${compassOffsetDeg.toFixed(1)}°`
-										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center gap-1.5",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-											type: "button",
-											onClick: handleCalibrateCompassOffset,
-											className: "flex-1 min-h-[34px] px-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-extrabold text-slate-900",
-											children: "現在TS向きで基準補正"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-											type: "button",
-											onClick: () => {
-												onUiClick?.();
-												saveCompassOffset(0);
-											},
-											"aria-label": "方位補正を0にリセット",
-											className: "min-h-[34px] px-2.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-[11px] font-bold text-slate-700 flex items-center gap-1",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RotateCcw, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "0°" })]
-										})]
-									})]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "flex items-center justify-between gap-2 text-[11px]",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-										className: "flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "checkbox",
-											checked: compassKeepVa,
-											onChange: (e) => setCompassKeepVa(e.target.checked),
-											className: "w-4 h-4 accent-[#CA8A04]"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "現在鉛直角を維持" })]
-									}), telemetry.edmMode !== "DR" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", {
-										className: "flex items-center gap-1.5 font-bold text-slate-700 cursor-pointer",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-											type: "checkbox",
-											checked: compassSearchAfter,
-											onChange: (e) => setCompassSearchAfter(e.target.checked),
-											className: "w-4 h-4 accent-[#CA8A04]"
-										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "旋回後サーチ" })]
-									})]
-								}),
-								compassHeadingDeg === null ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "rounded-xl bg-slate-50 border border-slate-200 p-2 space-y-1",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-										className: "flex items-center justify-between text-[10.5px] font-bold text-slate-600",
-										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "コンパス待機中 (テスト方位入力可)" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "font-mono text-slate-900",
-											children: [compassTestDeg, "°"]
-										})]
-									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-										type: "range",
-										min: 0,
-										max: 359,
-										value: compassTestDeg,
-										onChange: (e) => setCompassTestDeg(Number(e.target.value)),
-										className: "w-full accent-[#CA8A04]"
-									})]
-								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "text-[10.5px] font-bold text-emerald-700 text-center",
+								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
+									viewBox: "0 0 300 300",
+									className: "w-full h-full drop-shadow-md touch-none select-none",
+									onPointerUp: (e) => endWedgeHold(e.pointerId),
+									onPointerCancel: (e) => endWedgeHold(e.pointerId),
+									onContextMenu: (e) => e.preventDefault(),
 									children: [
-										"電子コンパス受信中 (",
-										compassAbsolute ? "真北/磁北絶対角" : "相対角",
-										")"
-									]
-								}),
-								compassStatusMsg && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-300 text-[11px] font-bold text-emerald-900 text-center",
-									children: compassStatusMsg
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									disabled: compassSlewing || telemetry.isSlewing,
-									onClick: handleExecuteCompassSlew,
-									className: "w-full min-h-[46px] rounded-xl bg-[#FACC15] hover:bg-[#EAB308] active:bg-[#CA8A04] disabled:opacity-55 border-2 border-[#CA8A04] text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-sm",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Compass, { className: "w-5 h-5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: compassSlewing || telemetry.isSlewing ? "旋回中..." : compassSearchAfter && telemetry.edmMode !== "DR" ? "スマホ方向へ旋回＋サーチ" : "TSをスマホ方向へ旋回" })]
-								}),
-								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									onClick: () => {
-										onUiClick?.();
-										setCompassOpen(false);
-									},
-									className: "w-full min-h-[38px] rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-300 text-slate-800 font-extrabold text-xs flex items-center justify-center gap-1.5",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowLeft, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "リモコンに戻る" })]
-								})
-							]
-						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "flex-1 min-h-[210px] w-full max-w-sm [container-type:size] flex items-end justify-center touch-none select-none",
-								onContextMenu: (e) => e.preventDefault(),
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-									className: "relative w-[min(94cqw,99cqh,348px)] h-[min(94cqw,99cqh,348px)] select-none shrink-0 touch-none",
-									children: [
-										justCaughtPrism && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-											role: "status",
-											className: "pointer-events-none absolute -top-1 left-1/2 -translate-x-1/2 z-20 px-2.5 py-0.5 rounded-full bg-emerald-600 text-white border border-emerald-800 shadow-md flex items-center gap-1 text-[10px] font-black whitespace-nowrap",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-3 h-3 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "プリズムをキャッチ！（ロック中）" })]
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("defs", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("linearGradient", {
+											id: "dialOuterGrad",
+											x1: "0",
+											y1: "0",
+											x2: "0",
+											y2: "1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
+												offset: "0%",
+												stopColor: highSpeedEnabled ? "#FBBF24" : "#FDE047"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
+												offset: "100%",
+												stopColor: highSpeedEnabled ? "#F59E0B" : "#FACC15"
+											})]
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("linearGradient", {
+											id: "dialInnerGrad",
+											x1: "0",
+											y1: "0",
+											x2: "0",
+											y2: "1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
+												offset: "0%",
+												stopColor: "#FFFFFF"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
+												offset: "100%",
+												stopColor: "#FEF9C3"
+											})]
+										})] }),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+											cx: "150",
+											cy: "150",
+											r: "146",
+											fill: "#FFFFFF",
+											stroke: "#CA8A04",
+											strokeWidth: "2.8"
+										}),
+										Array.from({ length: 24 }).map((_, idx) => {
+											const ang = idx * 15 * Math.PI / 180;
+											const r1 = idx % 6 === 0 ? 138 : 140.5;
+											const r2 = 144;
+											return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
+												x1: 150 + Math.cos(ang) * r1,
+												y1: 150 + Math.sin(ang) * r1,
+												x2: 150 + Math.cos(ang) * r2,
+												y2: 150 + Math.sin(ang) * r2,
+												stroke: idx % 6 === 0 ? "#78350F" : "#94A3B8",
+												strokeWidth: idx % 6 === 0 ? "2.2" : "1.1"
+											}, idx);
 										}),
 										[
 											{
-												key: "diag-ul",
-												label: "左上旋回",
-												pos: "top-0 left-0",
-												ha: -diagHa,
-												va: -diagVa,
-												sHa: -diagStepHa,
-												sVa: -diagStepVa,
-												Icon: ArrowUpLeft
+												dir: "up",
+												startDeg: 225,
+												endDeg: 315,
+												outer: {
+													ha: 0,
+													va: -dialRates.outerVa,
+													sHa: 0,
+													sVa: -dialRates.outerStepVa
+												},
+												fine: {
+													ha: 0,
+													va: -dialRates.fineVa,
+													sHa: 0,
+													sVa: -.2
+												}
 											},
 											{
-												key: "diag-ur",
-												label: "右上旋回",
-												pos: "top-0 right-0",
-												ha: diagHa,
-												va: -diagVa,
-												sHa: diagStepHa,
-												sVa: -diagStepVa,
-												Icon: ArrowUpRight
+												dir: "right",
+												startDeg: -45,
+												endDeg: 45,
+												outer: {
+													ha: dialRates.outerHa,
+													va: 0,
+													sHa: dialRates.outerStepHa,
+													sVa: 0
+												},
+												fine: {
+													ha: dialRates.fineHa,
+													va: 0,
+													sHa: .2,
+													sVa: 0
+												}
 											},
 											{
-												key: "diag-dl",
-												label: "左下旋回",
-												pos: "bottom-0 left-0",
-												ha: -diagHa,
-												va: diagVa,
-												sHa: -diagStepHa,
-												sVa: diagStepVa,
-												Icon: ArrowDownLeft
+												dir: "down",
+												startDeg: 45,
+												endDeg: 135,
+												outer: {
+													ha: 0,
+													va: dialRates.outerVa,
+													sHa: 0,
+													sVa: dialRates.outerStepVa
+												},
+												fine: {
+													ha: 0,
+													va: dialRates.fineVa,
+													sHa: 0,
+													sVa: .2
+												}
 											},
 											{
-												key: "diag-dr",
-												label: "右下旋回",
-												pos: "bottom-0 right-0",
-												ha: diagHa,
-												va: diagVa,
-												sHa: diagStepHa,
-												sVa: diagStepVa,
-												Icon: ArrowDownRight
+												dir: "left",
+												startDeg: 135,
+												endDeg: 225,
+												outer: {
+													ha: -dialRates.outerHa,
+													va: 0,
+													sHa: -dialRates.outerStepHa,
+													sVa: 0
+												},
+												fine: {
+													ha: -dialRates.fineHa,
+													va: 0,
+													sHa: -.2,
+													sVa: 0
+												}
 											}
-										].map(({ key, label, pos, ha, va, sHa, sVa, Icon }) => {
-											return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-												type: "button",
-												"aria-label": label,
+										].map((sector) => {
+											const outerKey = `${sector.dir}-outer`;
+											const fineKey = `${sector.dir}-fine`;
+											const outerStage = highSpeedEnabled ? "high" : "standard";
+											return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+												d: annularWedgePath(150, 150, 84, 138, sector.startDeg, sector.endDeg),
+												fill: activeWedgeKey === outerKey ? "#F59E0B" : "url(#dialOuterGrad)",
+												stroke: highSpeedEnabled ? "#78350F" : "#92400E",
+												strokeWidth: highSpeedEnabled ? "2.6" : "2.1",
+												className: "cursor-pointer hover:opacity-95 touch-none select-none",
 												onPointerDown: (e) => {
 													e.preventDefault();
 													try {
 														e.currentTarget.setPointerCapture?.(e.pointerId);
 													} catch {}
-													startWedgeHold(key, diagStage, ha, va, sHa, sVa, e.pointerId);
+													startWedgeHold(outerKey, outerStage, sector.outer.ha, sector.outer.va, sector.outer.sHa, sector.outer.sVa, e.pointerId);
 												},
 												onPointerUp: (e) => endWedgeHold(e.pointerId),
 												onPointerCancel: (e) => endWedgeHold(e.pointerId),
-												onContextMenu: (e) => e.preventDefault(),
-												className: `absolute ${pos} z-10 w-11 h-11 rounded-xl border-2 flex items-center justify-center shadow-sm transition-colors touch-none select-none ${activeWedgeKey === key ? diagStage === "high" ? "bg-orange-600 border-orange-800 text-white" : "bg-[#F59E0B] border-[#78350F] text-slate-950" : diagStage === "high" ? "bg-amber-100 hover:bg-amber-200 border-orange-500 text-orange-950" : "bg-[#FEF9C3] hover:bg-[#FEF08A] border-[#B45309] text-slate-950"}`,
-												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, {
-													className: "w-5 h-5 pointer-events-none",
-													strokeWidth: 2.6
-												})
-											}, key);
+												onContextMenu: (e) => e.preventDefault()
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
+												d: annularWedgePath(150, 150, 42, 84, sector.startDeg, sector.endDeg),
+												fill: activeWedgeKey === fineKey ? "#FEF08A" : "url(#dialInnerGrad)",
+												stroke: "#CA8A04",
+												strokeWidth: "2.0",
+												className: "cursor-pointer hover:opacity-95 touch-none select-none",
+												onPointerDown: (e) => {
+													e.preventDefault();
+													try {
+														e.currentTarget.setPointerCapture?.(e.pointerId);
+													} catch {}
+													startWedgeHold(fineKey, "fine", sector.fine.ha, sector.fine.va, sector.fine.sHa, sector.fine.sVa, e.pointerId);
+												},
+												onPointerUp: (e) => endWedgeHold(e.pointerId),
+												onPointerCancel: (e) => endWedgeHold(e.pointerId),
+												onContextMenu: (e) => e.preventDefault()
+											})] }, sector.dir);
 										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", {
-											viewBox: "0 0 300 300",
-											className: "w-full h-full drop-shadow-md touch-none select-none",
-											onPointerUp: (e) => endWedgeHold(e.pointerId),
-											onPointerCancel: (e) => endWedgeHold(e.pointerId),
-											onContextMenu: (e) => e.preventDefault(),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
+											fill: "none",
+											stroke: "#0F172A",
+											strokeWidth: "2.8",
+											strokeLinecap: "round",
+											strokeLinejoin: "round",
+											className: "pointer-events-none",
 											children: [
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("defs", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("linearGradient", {
-													id: "dialOuterGrad",
-													x1: "0",
-													y1: "0",
-													x2: "0",
-													y2: "1",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
-														offset: "0%",
-														stopColor: highSpeedEnabled ? "#FBBF24" : "#FDE047"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
-														offset: "100%",
-														stopColor: highSpeedEnabled ? "#F59E0B" : "#FACC15"
-													})]
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("linearGradient", {
-													id: "dialInnerGrad",
-													x1: "0",
-													y1: "0",
-													x2: "0",
-													y2: "1",
-													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
-														offset: "0%",
-														stopColor: "#FFFFFF"
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("stop", {
-														offset: "100%",
-														stopColor: "#FEF9C3"
-													})]
-												})] }),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
-													cx: "150",
-													cy: "150",
-													r: "146",
-													fill: "#FFFFFF",
-													stroke: "#CA8A04",
-													strokeWidth: "2.8"
-												}),
-												Array.from({ length: 24 }).map((_, idx) => {
-													const ang = idx * 15 * Math.PI / 180;
-													const r1 = idx % 6 === 0 ? 138 : 140.5;
-													const r2 = 144;
-													return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("line", {
-														x1: 150 + Math.cos(ang) * r1,
-														y1: 150 + Math.sin(ang) * r1,
-														x2: 150 + Math.cos(ang) * r2,
-														y2: 150 + Math.sin(ang) * r2,
-														stroke: idx % 6 === 0 ? "#78350F" : "#94A3B8",
-														strokeWidth: idx % 6 === 0 ? "2.2" : "1.1"
-													}, idx);
-												}),
-												[
-													{
-														dir: "up",
-														startDeg: 225,
-														endDeg: 315,
-														outer: {
-															ha: 0,
-															va: -dialRates.outerVa,
-															sHa: 0,
-															sVa: -dialRates.outerStepVa
-														},
-														fine: {
-															ha: 0,
-															va: -dialRates.fineVa,
-															sHa: 0,
-															sVa: -.2
-														}
-													},
-													{
-														dir: "right",
-														startDeg: -45,
-														endDeg: 45,
-														outer: {
-															ha: dialRates.outerHa,
-															va: 0,
-															sHa: dialRates.outerStepHa,
-															sVa: 0
-														},
-														fine: {
-															ha: dialRates.fineHa,
-															va: 0,
-															sHa: .2,
-															sVa: 0
-														}
-													},
-													{
-														dir: "down",
-														startDeg: 45,
-														endDeg: 135,
-														outer: {
-															ha: 0,
-															va: dialRates.outerVa,
-															sHa: 0,
-															sVa: dialRates.outerStepVa
-														},
-														fine: {
-															ha: 0,
-															va: dialRates.fineVa,
-															sHa: 0,
-															sVa: .2
-														}
-													},
-													{
-														dir: "left",
-														startDeg: 135,
-														endDeg: 225,
-														outer: {
-															ha: -dialRates.outerHa,
-															va: 0,
-															sHa: -dialRates.outerStepHa,
-															sVa: 0
-														},
-														fine: {
-															ha: -dialRates.fineHa,
-															va: 0,
-															sHa: -.2,
-															sVa: 0
-														}
-													}
-												].map((sector) => {
-													const outerKey = `${sector.dir}-outer`;
-													const fineKey = `${sector.dir}-fine`;
-													const outerStage = highSpeedEnabled ? "high" : "standard";
-													return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
-														d: annularWedgePath(150, 150, 84, 138, sector.startDeg, sector.endDeg),
-														fill: activeWedgeKey === outerKey ? "#F59E0B" : "url(#dialOuterGrad)",
-														stroke: highSpeedEnabled ? "#78350F" : "#92400E",
-														strokeWidth: highSpeedEnabled ? "2.6" : "2.1",
-														className: "cursor-pointer hover:opacity-95 touch-none select-none",
-														onPointerDown: (e) => {
-															e.preventDefault();
-															try {
-																e.currentTarget.setPointerCapture?.(e.pointerId);
-															} catch {}
-															startWedgeHold(outerKey, outerStage, sector.outer.ha, sector.outer.va, sector.outer.sHa, sector.outer.sVa, e.pointerId);
-														},
-														onPointerUp: (e) => endWedgeHold(e.pointerId),
-														onPointerCancel: (e) => endWedgeHold(e.pointerId),
-														onContextMenu: (e) => e.preventDefault()
-													}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", {
-														d: annularWedgePath(150, 150, 42, 84, sector.startDeg, sector.endDeg),
-														fill: activeWedgeKey === fineKey ? "#FEF08A" : "url(#dialInnerGrad)",
-														stroke: "#CA8A04",
-														strokeWidth: "2.0",
-														className: "cursor-pointer hover:opacity-95 touch-none select-none",
-														onPointerDown: (e) => {
-															e.preventDefault();
-															try {
-																e.currentTarget.setPointerCapture?.(e.pointerId);
-															} catch {}
-															startWedgeHold(fineKey, "fine", sector.fine.ha, sector.fine.va, sector.fine.sHa, sector.fine.sVa, e.pointerId);
-														},
-														onPointerUp: (e) => endWedgeHold(e.pointerId),
-														onPointerCancel: (e) => endWedgeHold(e.pointerId),
-														onContextMenu: (e) => e.preventDefault()
-													})] }, sector.dir);
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("g", {
-													fill: "none",
-													stroke: "#0F172A",
-													strokeWidth: "2.8",
-													strokeLinecap: "round",
-													strokeLinejoin: "round",
-													className: "pointer-events-none",
-													children: [
-														highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,26 150,19 160,26" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,36 150,29 160,36" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,46 150,39 160,46" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "143,91 150,83 157,91" }),
-														highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,274 150,281 160,274" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,264 150,271 160,264" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,254 150,261 160,254" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "143,209 150,217 157,209" }),
-														highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "26,140 19,150 26,160" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "36,140 29,150 36,160" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "46,140 39,150 46,160" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "91,143 83,150 91,157" }),
-														highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "274,140 281,150 274,160" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "264,140 271,150 264,160" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "254,140 261,150 254,160" }),
-														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "209,143 217,150 209,157" })
-													]
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
-													cx: "150",
-													cy: "150",
-													r: "40",
-													fill: telemetry.isSearching ? "#DC2626" : justCaughtPrism ? "#10B981" : isLocked ? "#ECFDF5" : "#FFFFFF",
-													stroke: telemetry.isSearching ? "#7F1D1D" : isLocked ? "#059669" : "#B45309",
-													strokeWidth: justCaughtPrism || telemetry.isSearching ? "4" : "3",
-													className: "cursor-pointer hover:opacity-95 active:opacity-85",
-													onClick: () => {
-														onUiClick?.();
-														if (telemetry.isSearching) {
-															if (onCancelSearch) onCancelSearch();
-															else onStopServo?.();
-														} else onSearchPrism();
-													}
-												}),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
-													cx: "150",
-													cy: "150",
-													r: "34",
-													fill: "none",
-													stroke: telemetry.isSearching || justCaughtPrism ? "#FFFFFF" : isLocked ? "#10B981" : "#CA8A04",
-													strokeOpacity: telemetry.isSearching || justCaughtPrism ? "0.8" : "0.45",
-													strokeWidth: telemetry.isSearching || justCaughtPrism ? "2" : "1.2",
-													className: "pointer-events-none"
-												}),
-												telemetry.isSearching ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "150",
-													y: "147",
-													textAnchor: "middle",
-													fontSize: "13.5",
-													fontWeight: "900",
-													fill: "#FFFFFF",
-													className: "pointer-events-none",
-													children: "中止"
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "150",
-													y: "162",
-													textAnchor: "middle",
-													fontSize: "9.5",
-													fontWeight: "800",
-													fill: "#FEE2E2",
-													className: "pointer-events-none",
-													children: "探索中..."
-												})] }) : isLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "150",
-													y: "148",
-													textAnchor: "middle",
-													fontSize: "13.5",
-													fontWeight: "900",
-													fill: justCaughtPrism ? "#FFFFFF" : "#065F46",
-													className: "pointer-events-none",
-													children: justCaughtPrism ? "キャッチ!" : "ロック○"
-												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "150",
-													y: "163",
-													textAnchor: "middle",
-													fontSize: "9.5",
-													fontWeight: "800",
-													fill: justCaughtPrism ? "#D1FAE5" : "#047857",
-													className: "pointer-events-none",
-													children: "再サーチ"
-												})] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
-													x: "150",
-													y: "155",
-													textAnchor: "middle",
-													fontSize: "15.5",
-													fontWeight: "900",
-													fill: "#0F172A",
-													className: "pointer-events-none",
-													children: "サーチ"
-												})
+												highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,26 150,19 160,26" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,36 150,29 160,36" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,46 150,39 160,46" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "143,91 150,83 157,91" }),
+												highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,274 150,281 160,274" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,264 150,271 160,264" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "140,254 150,261 160,254" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "143,209 150,217 157,209" }),
+												highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "26,140 19,150 26,160" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "36,140 29,150 36,160" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "46,140 39,150 46,160" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "91,143 83,150 91,157" }),
+												highSpeedEnabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "274,140 281,150 274,160" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "264,140 271,150 264,160" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "254,140 261,150 254,160" }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("polyline", { points: "209,143 217,150 209,157" })
 											]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+											cx: "150",
+											cy: "150",
+											r: "40",
+											fill: telemetry.isSearching ? "#DC2626" : justCaughtPrism ? "#10B981" : isLocked ? "#ECFDF5" : "#FFFFFF",
+											stroke: telemetry.isSearching ? "#7F1D1D" : isLocked ? "#059669" : "#B45309",
+											strokeWidth: justCaughtPrism || telemetry.isSearching ? "4" : "3",
+											className: "cursor-pointer hover:opacity-95 active:opacity-85",
+											onClick: () => {
+												onUiClick?.();
+												if (telemetry.isSearching) {
+													if (onCancelSearch) onCancelSearch();
+													else onStopServo?.();
+												} else onSearchPrism();
+											}
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("circle", {
+											cx: "150",
+											cy: "150",
+											r: "34",
+											fill: "none",
+											stroke: telemetry.isSearching || justCaughtPrism ? "#FFFFFF" : isLocked ? "#10B981" : "#CA8A04",
+											strokeOpacity: telemetry.isSearching || justCaughtPrism ? "0.8" : "0.45",
+											strokeWidth: telemetry.isSearching || justCaughtPrism ? "2" : "1.2",
+											className: "pointer-events-none"
+										}),
+										telemetry.isSearching ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+											x: "150",
+											y: "147",
+											textAnchor: "middle",
+											fontSize: "13.5",
+											fontWeight: "900",
+											fill: "#FFFFFF",
+											className: "pointer-events-none",
+											children: "中止"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+											x: "150",
+											y: "162",
+											textAnchor: "middle",
+											fontSize: "9.5",
+											fontWeight: "800",
+											fill: "#FEE2E2",
+											className: "pointer-events-none",
+											children: "探索中..."
+										})] }) : isLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+											x: "150",
+											y: "148",
+											textAnchor: "middle",
+											fontSize: "13.5",
+											fontWeight: "900",
+											fill: justCaughtPrism ? "#FFFFFF" : "#065F46",
+											className: "pointer-events-none",
+											children: justCaughtPrism ? "キャッチ!" : "ロック○"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+											x: "150",
+											y: "163",
+											textAnchor: "middle",
+											fontSize: "9.5",
+											fontWeight: "800",
+											fill: justCaughtPrism ? "#D1FAE5" : "#047857",
+											className: "pointer-events-none",
+											children: "再サーチ"
+										})] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("text", {
+											x: "150",
+											y: "155",
+											textAnchor: "middle",
+											fontSize: "15.5",
+											fontWeight: "900",
+											fill: "#0F172A",
+											className: "pointer-events-none",
+											children: "サーチ"
 										})
 									]
 								})
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-								className: "w-full max-w-sm flex items-center gap-1 shrink-0 pt-0.5",
-								children: [activeJogStage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: `flex-1 min-w-0 h-7 px-2 rounded-lg border text-[10.5px] font-extrabold inline-flex items-center justify-center truncate ${activeJogStage === "high" ? "bg-orange-500 border-orange-700 text-white" : "bg-[#FACC15] border-[#B45309] text-slate-950"}`,
-									children: activeJogStage === "high" ? `高速旋回中 (${fmtRate(dialRates.outerHa)}°/s)` : activeJogStage === "standard" ? `標準旋回中 (${fmtRate(dialRates.outerHa)}°/s)` : `微動旋回中 (${fmtRate(dialRates.fineHa)}°/s)`
-								}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-									type: "button",
-									"aria-pressed": highSpeedEnabled,
-									onClick: () => toggleHighSpeed(!highSpeedEnabled),
-									className: `flex-1 min-w-0 h-7 px-2 rounded-lg border text-[10.5px] font-extrabold flex items-center justify-center gap-1 cursor-pointer select-none transition-colors ${highSpeedEnabled ? "bg-orange-600 border-orange-800 text-white shadow-2xs" : "bg-white border-slate-300 text-slate-800 hover:bg-orange-50"}`,
-									children: [
-										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Zap, { className: `w-3 h-3 shrink-0 ${highSpeedEnabled ? "fill-current" : ""}` }),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "whitespace-nowrap",
-											children: ["高速 ", highSpeedEnabled ? "ON" : "OFF"]
-										}),
-										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-											className: "font-mono text-[9.5px] opacity-85 tabular-nums truncate",
-											children: [
-												"(外:",
-												fmtRate(dialRates.outerHa),
-												"° 内:",
-												fmtRate(dialRates.fineHa),
-												"°)"
-											]
-										})
-									]
-								}), (onStopServo || telemetry.isSearching && onCancelSearch) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => {
-										onUiClick?.();
-										if (telemetry.isSearching) {
-											if (onCancelSearch) onCancelSearch();
-											else onStopServo?.();
-											return;
-										}
-										endWedgeHold();
-										onStopServo?.();
-									},
-									className: "h-7 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[10.5px] font-extrabold shrink-0 whitespace-nowrap",
-									children: telemetry.isSearching ? "サーチ中止" : "旋回停止"
-								})]
-							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "w-full max-w-sm grid grid-cols-4 gap-1 shrink-0",
-								children: (highSpeedEnabled ? [
-									-90,
-									-30,
-									30,
-									90
-								] : [
-									-45,
-									-10,
-									10,
-									45
-								]).map((deg) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => {
-										onUiClick?.();
-										onJogServo(slewPerspective === "mirror" ? -deg : deg, 0);
-									},
-									className: "h-7 rounded-md bg-slate-800 hover:bg-slate-700 active:bg-[#CA8A04] text-white font-mono text-[10.5px] font-bold touch-manipulation",
-									children: deg < 0 ? `◀ ${Math.abs(deg)}°` : `${deg}° ▶`
-								}, deg))
-							})
-						] })
-					]
+							]
+						})
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: isTabletLandscape ? "w-full flex flex-col gap-2.5 col-start-1 row-start-2 self-start shrink-0 bg-white/80 rounded-2xl border border-amber-200/90 p-3.5 shadow-2xs" : isTabletPortrait ? "w-full flex flex-col gap-2.5 shrink-0" : "w-full max-w-sm flex flex-col gap-1 shrink-0",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: `w-full flex items-center shrink-0 ${isTabletRemote ? "gap-2.5" : "gap-1 pt-0.5"}`,
+							children: [activeJogStage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `flex-1 min-w-0 border font-extrabold inline-flex items-center justify-center truncate ${isTabletRemote ? "h-12 px-3 rounded-xl text-sm" : "h-7 px-2 rounded-lg text-[10.5px]"} ${activeJogStage === "high" ? "bg-orange-500 border-orange-700 text-white" : "bg-[#FACC15] border-[#B45309] text-slate-950"}`,
+								children: activeJogStage === "high" ? `高速旋回中 (${fmtRate(dialRates.outerHa)}°/s)` : activeJogStage === "standard" ? `標準旋回中 (${fmtRate(dialRates.outerHa)}°/s)` : `微動旋回中 (${fmtRate(dialRates.fineHa)}°/s)`
+							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								"aria-pressed": highSpeedEnabled,
+								onClick: () => toggleHighSpeed(!highSpeedEnabled),
+								className: `flex-1 min-w-0 border font-extrabold flex items-center justify-center cursor-pointer select-none transition-colors ${isTabletRemote ? "h-12 px-4 rounded-xl text-sm gap-1.5" : "h-7 px-2 rounded-lg text-[10.5px] gap-1"} ${highSpeedEnabled ? "bg-orange-600 border-orange-800 text-white shadow-2xs" : "bg-white border-slate-300 text-slate-800 hover:bg-orange-50"}`,
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Zap, { className: `${isTabletRemote ? "w-4 h-4" : "w-3 h-3"} shrink-0 ${highSpeedEnabled ? "fill-current" : ""}` }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "whitespace-nowrap",
+										children: ["高速 ", highSpeedEnabled ? "ON" : "OFF"]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: `font-mono opacity-85 tabular-nums truncate ${isTabletRemote ? "text-xs" : "text-[9.5px]"}`,
+										children: [
+											"(外:",
+											fmtRate(dialRates.outerHa),
+											"° 内:",
+											fmtRate(dialRates.fineHa),
+											"°)"
+										]
+									})
+								]
+							}), (onStopServo || telemetry.isSearching && onCancelSearch) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									onUiClick?.();
+									if (telemetry.isSearching) {
+										if (onCancelSearch) onCancelSearch();
+										else onStopServo?.();
+										return;
+									}
+									endWedgeHold();
+									onStopServo?.();
+								},
+								className: `bg-red-600 hover:bg-red-700 text-white font-extrabold shrink-0 whitespace-nowrap ${isTabletRemote ? "h-12 px-5 rounded-xl text-sm" : "h-7 px-2.5 rounded-lg text-[10.5px]"}`,
+								children: telemetry.isSearching ? "サーチ中止" : "旋回停止"
+							})]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: `w-full grid grid-cols-4 shrink-0 ${isTabletRemote ? "gap-2.5" : "gap-1"}`,
+							children: (highSpeedEnabled ? [
+								-90,
+								-30,
+								30,
+								90
+							] : [
+								-45,
+								-10,
+								10,
+								45
+							]).map((deg) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+								type: "button",
+								onClick: () => {
+									onUiClick?.();
+									onJogServo(slewPerspective === "mirror" ? -deg : deg, 0);
+								},
+								className: `bg-slate-800 hover:bg-slate-700 active:bg-[#CA8A04] text-white font-mono font-bold touch-manipulation ${isTabletRemote ? "h-12 rounded-xl text-sm" : "h-7 rounded-md text-[10.5px]"}`,
+								children: deg < 0 ? `◀ ${Math.abs(deg)}°` : `${deg}° ▶`
+							}, deg))
+						})]
+					})] })]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "bg-white border-t-2 border-[#EAB308] px-2 py-1 pb-safe shrink-0",
+					className: `bg-white border-t-2 border-[#EAB308] pb-safe shrink-0 ${isTabletLandscape ? "px-6 py-2" : isTabletPortrait ? "px-5 py-2.5" : "px-2 py-1"}`,
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "w-full max-w-sm mx-auto flex items-center gap-1",
+						className: `w-full mx-auto flex items-center ${isTabletLandscape ? "max-w-6xl gap-3" : isTabletPortrait ? "max-w-3xl gap-3" : "max-w-sm gap-1"}`,
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
@@ -30231,9 +30301,9 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 									setRemoteSubSheet(null);
 									openModal("obs_cfg", true);
 								},
-								className: "w-10 h-10 rounded-lg bg-white hover:bg-amber-50 border border-slate-300 text-slate-900 flex flex-col items-center justify-center gap-0.5 shrink-0",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconObsSettings, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-[8.5px] font-extrabold leading-none",
+								className: `bg-white hover:bg-amber-50 border border-slate-300 text-slate-900 flex flex-col items-center justify-center gap-0.5 shrink-0 ${isTabletRemote ? "w-24 h-14 rounded-xl" : "w-10 h-10 rounded-lg"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HwIconObsSettings, { className: isTabletRemote ? "w-5 h-5" : "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: `font-extrabold leading-none ${isTabletRemote ? "text-[11px]" : "text-[8.5px]"}`,
 									children: "設定"
 								})]
 							}),
@@ -30244,15 +30314,15 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 									onUiClick?.();
 									onToggleTracklight();
 								},
-								className: `w-12 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${telemetry.tracklight ? "bg-emerald-100 border-emerald-600 text-emerald-950" : "bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700"}`,
+								className: `flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${isTabletRemote ? "w-24 h-14 rounded-xl" : "w-12 h-10 rounded-lg"} ${telemetry.tracklight ? "bg-emerald-100 border-emerald-600 text-emerald-950" : "bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700"}`,
 								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconTracklight, { className: "w-3 h-3" }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconTracklight, { className: isTabletRemote ? "w-4 h-4" : "w-3 h-3" }),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-[8px] font-extrabold leading-none whitespace-nowrap",
+										className: `font-extrabold leading-none whitespace-nowrap ${isTabletRemote ? "text-[11px]" : "text-[8px]"}`,
 										children: "ガイド"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: `text-[7.5px] font-mono font-black leading-none ${telemetry.tracklight ? "text-emerald-700" : "text-slate-500"}`,
+										className: `font-mono font-black leading-none ${isTabletRemote ? "text-[10px]" : "text-[7.5px]"} ${telemetry.tracklight ? "text-emerald-700" : "text-slate-500"}`,
 										children: telemetry.tracklight ? "ON" : "OFF"
 									})
 								]
@@ -30264,15 +30334,15 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 									onUiClick?.();
 									onToggleLaserPointer();
 								},
-								className: `w-12 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${telemetry.laserPointer ? "bg-red-100 border-red-600 text-red-950" : "bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700"}`,
+								className: `flex flex-col items-center justify-center gap-0.5 border shrink-0 transition-colors ${isTabletRemote ? "w-24 h-14 rounded-xl" : "w-12 h-10 rounded-lg"} ${telemetry.laserPointer ? "bg-red-100 border-red-600 text-red-950" : "bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700"}`,
 								children: [
-									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconLaser, { className: "w-3 h-3" }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconLaser, { className: isTabletRemote ? "w-4 h-4" : "w-3 h-3" }),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: "text-[8px] font-extrabold leading-none whitespace-nowrap",
+										className: `font-extrabold leading-none whitespace-nowrap ${isTabletRemote ? "text-[11px]" : "text-[8px]"}`,
 										children: "レーザー"
 									}),
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-										className: `text-[7.5px] font-mono font-black leading-none ${telemetry.laserPointer ? "text-red-700" : "text-slate-500"}`,
+										className: `font-mono font-black leading-none ${isTabletRemote ? "text-[10px]" : "text-[7.5px]"} ${telemetry.laserPointer ? "text-red-700" : "text-slate-500"}`,
 										children: telemetry.laserPointer ? "ON" : "OFF"
 									})
 								]
@@ -30283,18 +30353,18 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 									onUiClick?.();
 									onCancelMeasure?.();
 								},
-								className: "flex-1 h-10 rounded-lg bg-red-600 hover:bg-red-700 active:bg-red-800 border border-red-800 text-white flex items-center justify-center gap-1 shadow-xs",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-xs font-extrabold",
+								className: `flex-1 bg-red-600 hover:bg-red-700 active:bg-red-800 border border-red-800 text-white flex items-center justify-center shadow-xs ${isTabletRemote ? "h-14 rounded-xl gap-2" : "h-10 rounded-lg gap-1"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: isTabletRemote ? "w-5 h-5" : "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: `font-extrabold ${isTabletRemote ? "text-base" : "text-xs"}`,
 									children: "中止"
 								})]
 							}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 								type: "button",
 								disabled: !onObserveInRemote,
 								onClick: handleRemoteObservePress,
-								className: "flex-1 h-10 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] active:bg-[#CA8A04] disabled:opacity-50 border-2 border-[#CA8A04] text-slate-950 flex items-center justify-center gap-1 shadow-xs",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Target, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-									className: "text-xs font-extrabold",
+								className: `flex-1 bg-[#FACC15] hover:bg-[#EAB308] active:bg-[#CA8A04] disabled:opacity-50 border-2 border-[#CA8A04] text-slate-950 flex items-center justify-center shadow-xs ${isTabletRemote ? "h-14 rounded-xl gap-2" : "h-10 rounded-lg gap-1"}`,
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Target, { className: isTabletRemote ? "w-5 h-5" : "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: `font-extrabold ${isTabletRemote ? "text-base" : "text-xs"}`,
 									children: remoteObserveLabel || "観測"
 								})]
 							})
@@ -30302,11 +30372,11 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 					})
 				}),
 				remoteSubSheet && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-					className: "absolute inset-0 z-30 bg-slate-900/40 flex items-end justify-center p-2 pb-[56px]",
+					className: `absolute inset-0 z-30 bg-slate-900/40 flex items-end justify-center p-2 ${isTabletRemote ? "pb-[80px]" : "pb-[56px]"}`,
 					onClick: () => setRemoteSubSheet(null),
 					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						onClick: (e) => e.stopPropagation(),
-						className: "w-full max-w-md rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
+						className: "w-full max-w-md md:max-w-xl rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
 						children: remoteSubSheet === "prism" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "bg-[#FEF9C3] border-b border-amber-300 px-3.5 py-2 flex items-center justify-between",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -30436,7 +30506,7 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 			onClick: closeObsCfg,
 			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				onClick: (e) => e.stopPropagation(),
-				className: "w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-950 border border-slate-300 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col",
+				className: "w-full sm:max-w-sm md:max-w-xl rounded-t-2xl sm:rounded-xl bg-white text-slate-950 border border-slate-300 shadow-2xl overflow-hidden pb-safe max-h-[90dvh] flex flex-col",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "bg-[#FEF9C3] text-slate-950 border-b-2 border-[#CA8A04] px-4 py-3 flex items-center justify-between",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -30713,7 +30783,7 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 			onClick: () => setModal(null),
 			children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				onClick: (e) => e.stopPropagation(),
-				className: "w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe",
+				className: "w-full sm:max-w-sm md:max-w-xl rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "bg-gradient-to-r from-[#FEF9C3] via-[#FFFDF2] to-white text-slate-900 border-b-2 border-[#EAB308] px-4 py-3 flex items-center justify-between",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -30774,7 +30844,7 @@ var FieldPocketHardwareBar = ({ telemetry, connectionMode, connectionState, conn
 				onClick: (e) => e.stopPropagation(),
 				role: "dialog",
 				"aria-label": "測距モード切替",
-				className: "w-full max-w-md rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
+				className: "w-full max-w-md md:max-w-xl rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "bg-[#FEF9C3] border-b border-amber-300 px-3.5 py-2 flex items-center justify-between",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
@@ -30945,7 +31015,7 @@ var HomeTileMenu = ({ jobName, station, telemetry, connectionMode = "simulator",
 	const isConnecting = connectionState === "connecting";
 	const isDemoConnected = !isAndroidApp && connectionState === "connected" && connectionMode === "simulator";
 	const cardSurfaceClass = "bg-white hover:bg-[#FEFCE8] border-slate-300 hover:border-[#EAB308]";
-	const unifiedIconClass = "w-10 h-10 sm:w-11 sm:h-11 shrink-0";
+	const unifiedIconClass = "w-10 h-10 sm:w-11 sm:h-11 md:w-12 md:h-12 lg:w-14 lg:h-14 shrink-0";
 	const menuTiles = [
 		{
 			id: "jobs",
@@ -31186,39 +31256,39 @@ var HomeTileMenu = ({ jobName, station, telemetry, connectionMode = "simulator",
 				})]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 flex flex-col items-center justify-center",
+				className: "flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 md:px-6 md:py-4 flex flex-col items-center justify-center",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "w-full max-w-md space-y-2",
+					className: "w-full max-w-md md:max-w-5xl space-y-2 md:space-y-3",
 					children: [onConnectTs && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 						type: "button",
 						onClick: onConnectTs,
-						className: `w-full min-h-[40px] px-2.5 py-1 rounded-xl border flex items-center justify-between gap-2 text-left transition-all active:scale-[0.99] shadow-2xs ${isRealConnected ? "bg-emerald-50 hover:bg-emerald-100 border-emerald-500 text-emerald-950" : isConnecting ? "bg-amber-50 border-amber-500 text-amber-950" : isDemoConnected ? "bg-amber-50/90 hover:bg-amber-100 border-amber-400 text-amber-950" : "bg-white hover:bg-[#FFFDF5] border-[#CA8A04] text-slate-950"}`,
+						className: `w-full min-h-[40px] md:min-h-[48px] px-2.5 md:px-4 py-1 rounded-xl border flex items-center justify-between gap-2 text-left transition-all active:scale-[0.99] shadow-2xs ${isRealConnected ? "bg-emerald-50 hover:bg-emerald-100 border-emerald-500 text-emerald-950" : isConnecting ? "bg-amber-50 border-amber-500 text-amber-950" : isDemoConnected ? "bg-amber-50/90 hover:bg-amber-100 border-amber-400 text-amber-950" : "bg-white hover:bg-[#FFFDF5] border-[#CA8A04] text-slate-950"}`,
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center gap-2 min-w-0",
 							children: [isConnecting ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-4 h-4 text-[#B45309] animate-spin shrink-0" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockIconBluetooth, { className: "w-5 h-5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-[11.5px] font-extrabold truncate",
+								className: "text-[11.5px] md:text-[13.5px] font-extrabold truncate",
 								children: isRealConnected ? `接続済: ${telemetry?.instrumentModel || (connectionMode === "android_ftconnect" ? "FTConnect連携" : "Trimble S5")}` : isConnecting ? "TS Bluetooth 接続中..." : isDemoConnected ? "DEMO動作中 · タップして接続画面へ" : "TS未接続 (タップして接続画面へ)"
 							})]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: `px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold shrink-0 whitespace-nowrap border ${isRealConnected ? "bg-emerald-600 border-emerald-700 text-white" : "bg-[#FACC15] border-[#B45309] text-slate-950"}`,
+							className: `px-2.5 py-0.5 md:px-3 md:py-1 rounded-lg text-[11px] md:text-xs font-extrabold shrink-0 whitespace-nowrap border ${isRealConnected ? "bg-emerald-600 border-emerald-700 text-white" : "bg-[#FACC15] border-[#B45309] text-slate-950"}`,
 							children: isRealConnected ? "接続中" : "接続画面"
 						})]
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-						className: "grid grid-cols-3 gap-2",
+						className: "grid grid-cols-3 md:grid-cols-4 gap-2 md:gap-3",
 						children: menuTiles.map((t) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
 							onClick: () => onSelectTab(t.id),
-							className: `group min-h-[86px] sm:min-h-[96px] rounded-2xl ${cardSurfaceClass} active:scale-[0.985] border px-1.5 py-2 flex flex-col items-center justify-center gap-1.5 transition-all duration-150 shadow-[0_2px_6px_rgba(15,23,42,0.06)]`,
+							className: `group min-h-[86px] sm:min-h-[96px] md:min-h-[118px] lg:min-h-[132px] rounded-2xl ${cardSurfaceClass} active:scale-[0.985] border px-1.5 py-2 md:px-3 md:py-3 flex flex-col items-center justify-center gap-1.5 md:gap-2 transition-all duration-150 shadow-[0_2px_6px_rgba(15,23,42,0.06)]`,
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "flex items-center justify-center transition-transform duration-150 group-hover:scale-[1.06]",
 								children: t.glyph
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "text-center leading-tight w-full px-0.5",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "text-[12px] sm:text-[13px] font-extrabold text-slate-950 tracking-tight leading-tight truncate",
+									className: "text-[12px] sm:text-[13px] md:text-[15px] font-extrabold text-slate-950 tracking-tight leading-tight truncate",
 									children: t.label
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-									className: "text-[9.5px] sm:text-[10px] font-mono font-bold tabular-nums text-slate-600 mt-0.5 leading-none truncate",
+									className: "text-[9.5px] sm:text-[10px] md:text-[11.5px] font-mono font-bold tabular-nums text-slate-600 mt-0.5 leading-none truncate",
 									children: t.sub
 								})]
 							})]
@@ -31227,18 +31297,18 @@ var HomeTileMenu = ({ jobName, station, telemetry, connectionMode = "simulator",
 				})
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "px-2.5 py-1.5 bg-white border-t border-slate-300 shrink-0 pb-safe",
+				className: "px-2.5 py-1.5 md:px-6 md:py-2 bg-white border-t border-slate-300 shrink-0 pb-safe",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 					type: "button",
 					onClick: () => onSelectTab(resumeTab),
-					className: "w-full max-w-md mx-auto min-h-[42px] rounded-xl bg-[#FACC15] hover:bg-[#FDE047] active:bg-[#EAB308] text-slate-950 border-2 border-[#B45309] font-black text-[13px] flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] shadow-xs",
+					className: "w-full max-w-md md:max-w-5xl mx-auto min-h-[42px] md:min-h-[50px] rounded-xl bg-[#FACC15] hover:bg-[#FDE047] active:bg-[#EAB308] text-slate-950 border-2 border-[#B45309] font-black text-[13px] md:text-[15px] flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] shadow-xs",
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "前回の画面を開く" }),
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-							className: "text-[11.5px] font-bold text-slate-900",
+							className: "text-[11.5px] md:text-[13.5px] font-bold text-slate-900",
 							children: ["· ", SCREEN_LABELS[resumeTab]]
 						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowRight, { className: "w-3.5 h-3.5 text-slate-950" })
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ArrowRight, { className: "w-3.5 h-3.5 md:w-4 md:h-4 text-slate-950" })
 					]
 				})
 			})
@@ -38056,7 +38126,7 @@ var MeasureTopoPanel = ({ jobName, points, lines, memos = [], telemetry, simPris
 					})]
 				})]
 			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "flex-1 overflow-y-auto p-3 space-y-2.5 bg-[#F6F5F0]",
+				className: "flex-1 overflow-y-auto p-3 md:px-6 md:py-3 space-y-2.5 bg-[#F6F5F0]",
 				children: [
 					lastNotice && !obsResultModal && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: `rounded-2xl border-2 px-3 py-2 flex items-center gap-1.5 text-xs font-extrabold ${lastNotice.startsWith("測距エラー") ? "bg-red-50 border-red-300 text-red-900" : "bg-emerald-50 border-emerald-300 text-emerald-900"}`,
@@ -38873,7 +38943,7 @@ var MeasureTopoPanel = ({ jobName, points, lines, memos = [], telemetry, simPris
 						normalizeShutterConfig(shutterConfig).bindings.filter((b) => b.action !== "none").slice(0, 4).map((b) => `${b.name.split(" ")[0]}:${getActionShortLabel(b.action)}`).join(" / ")
 					]
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "grid grid-cols-3 gap-2",
+					className: "grid grid-cols-3 gap-2 md:gap-3 md:max-w-5xl md:mx-auto",
 					children: [
 						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 							type: "button",
@@ -38906,7 +38976,7 @@ var MeasureTopoPanel = ({ jobName, points, lines, memos = [], telemetry, simPris
 				onClick: () => setShowConditionModal(false),
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					onClick: (e) => e.stopPropagation(),
-					className: "w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[88vh] flex flex-col",
+					className: "w-full sm:max-w-sm md:max-w-lg rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[88vh] flex flex-col",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "bg-[#FEF9C3] text-slate-950 border-b-2 border-[#CA8A04] px-2 py-2 flex items-center justify-between shrink-0",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -39206,7 +39276,7 @@ var MeasureTopoPanel = ({ jobName, points, lines, memos = [], telemetry, simPris
 				},
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					onClick: (e) => e.stopPropagation(),
-					className: "w-full max-w-xs rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
+					className: "w-full max-w-xs md:max-w-lg rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
@@ -39301,7 +39371,7 @@ var MeasureTopoPanel = ({ jobName, points, lines, memos = [], telemetry, simPris
 				onClick: () => setShowNameModal(false),
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					onClick: (e) => e.stopPropagation(),
-					className: "w-full max-w-xs rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
+					className: "w-full max-w-xs md:max-w-lg rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
@@ -39407,7 +39477,7 @@ var MeasureTopoPanel = ({ jobName, points, lines, memos = [], telemetry, simPris
 				onClick: () => setShowCodeLinkModal(false),
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					onClick: (e) => e.stopPropagation(),
-					className: "w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden pb-safe max-h-[85vh] flex flex-col",
+					className: "w-full sm:max-w-sm md:max-w-lg rounded-t-2xl sm:rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden pb-safe max-h-[85vh] flex flex-col",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between shrink-0",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
@@ -50467,7 +50537,7 @@ var ANDROID_FILES = [
 		label: "FtConnectTransport.kt (FTConnect IPC)",
 		path: "app/src/main/java/com/fieldsurvey/s5/transport/FtConnectTransport.kt",
 		filename: "FtConnectTransport.kt",
-		content: "package com.fieldsurvey.s5.transport\n\nimport android.content.ComponentName\nimport android.content.Context\nimport android.content.Intent\nimport android.content.ServiceConnection\nimport android.content.pm.PackageManager\nimport android.os.Build\nimport android.os.Bundle\nimport android.os.Handler\nimport android.os.IBinder\nimport android.os.Looper\nimport android.os.Message\nimport android.os.Messenger\nimport kotlinx.coroutines.CancellationException\nimport kotlinx.coroutines.CompletableDeferred\nimport kotlinx.coroutines.CoroutineScope\nimport kotlinx.coroutines.TimeoutCancellationException\nimport kotlinx.coroutines.flow.MutableSharedFlow\nimport kotlinx.coroutines.flow.SharedFlow\nimport kotlinx.coroutines.launch\nimport kotlinx.coroutines.sync.Mutex\nimport kotlinx.coroutines.sync.withLock\nimport kotlinx.coroutines.withTimeout\nimport org.json.JSONObject\nimport java.util.concurrent.ConcurrentHashMap\nimport java.util.concurrent.atomic.AtomicLong\n\n/**\n * IPC client for Fukui Computer FTConnect (`jp.co.fukuicompu.FTConnect.Service`),\n * allowing Trimble S5 / S9 / FOCUS 35 / FOCUS 50 control via the installed FTConnect\n * Android Messenger service without needing proprietary 0xA1 SLIP keys directly.\n */\nclass FtConnectTransport(\n    private val context: Context,\n    private val scope: CoroutineScope\n) {\n    companion object {\n        const val FTCONNECT_PACKAGE = \"jp.co.fukuicompu.ftconnect\"\n        const val FTCONNECT_SERVICE = \"jp.co.fukuicompu.FTConnect.Service\"\n\n        // Handshake & Session\n        const val MSG_CHECK_PERMISSION = 10015\n        const val MSG_CHECK_PERMISSION_RESPONSE = 10016\n        const val MSG_CONNECT_TS_BLUETOOTH = 10050\n        const val MSG_CONNECT_TS_BLUETOOTH_RADIO = 10051\n        const val MSG_CONNECT_TS_BLUETOOTH_RESPONSE = 10055\n        const val MSG_CONNECT_TS_WIFI = 10060\n        const val MSG_CONNECT_TS_WIFI_RESPONSE = 10065\n        const val MSG_REQUEST_RECONNECT_WIFI = 10066\n        const val MSG_DISCONNECT_TRIMBLE_TS = 10100\n        const val MSG_DISCONNECT_TRIMBLE_TS_RESPONSE = 10101\n        const val MSG_LINKDOWN_TRIMBLE_TS = 10102\n        const val MSG_ERROR_RESPONSE_MODE = 20000\n\n        // Parameters & Target / Lights\n        const val MSG_GET_SETTING_PARAM = 10200\n        const val MSG_GET_SETTING_PARAM_RESPONSE = 10201\n        const val MSG_SET_SETTING_PARAM = 10210\n        const val MSG_SET_SETTING_PARAM_RESPONSE = 10211\n        const val MSG_SET_LOCK_MODE = 10244\n        const val MSG_SET_LOCK_MODE_RESPONSE = 10245\n        const val MSG_CHANGE_PRISM_TARGET = 10250\n        const val MSG_CHANGE_PRISM_TARGET_RESPONSE = 10251\n        const val MSG_GET_PRISM_TARGET = 10252\n        const val MSG_GET_PRISM_TARGET_RESPONSE = 10253\n        const val MSG_PRISM_WORKINGMODE_FIX = 10255\n        const val MSG_PRISM_WORKINGMODE_FIX_RESPONSE = 10256\n        const val MSG_SET_GUIDELIGHT = 10260\n        const val MSG_SET_GUIDELIGHT_RESPONSE = 10261\n        const val MSG_SET_STATUS_LIGHT = 10280\n        const val MSG_SET_STATUS_LIGHT_RESPONSE = 10281\n        const val MSG_SET_ZERO_HORIZON_ANGLE = 10290\n        const val MSG_SET_SEARCH_RANGE = 10291\n\n        // Search & Observation\n        const val MSG_SEARCH_START = 10300\n        const val MSG_SEARCH_START_RESPONSE = 10301\n        const val MSG_SEARCH_STATE = 10305\n        const val MSG_SEARCH_STOP = 10350\n        const val MSG_SEARCH_STOP_RESPONSE = 10351\n        const val MSG_OBSERVE_VHSD = 10500\n        const val MSG_OBSERVE_VH = 10501\n        const val MSG_OBSERVE_RESPONSE = 10510\n        const val MSG_OBSERVE_STOP = 10520\n        const val MSG_OBSERVE_STOP_RESPONSE = 10521\n\n        // Tracking & Monitoring\n        const val MSG_TRACKING_START = 10550\n        const val MSG_TRACKING_START_RESPONSE = 10551\n        const val MSG_TRACKING_STATE_CHANGED = 10556\n        const val MSG_TRACKING_STOP = 10600\n        const val MSG_TRACKING_STOP_RESPONSE = 10601\n        const val MSG_MONITORING_START = 10800\n        const val MSG_MONITORING_START_RESPONSE = 10801\n        const val MSG_MONITORING_STOP = 10805\n        const val MSG_MONITORING_STOP_RESPONSE = 10806\n        const val MSG_MONITORING_GET = 10810\n\n        // Servo & Joystick\n        const val MSG_JOYSTICK_TURN_START = 10700\n        const val MSG_JOYSTICK_TURN_START_RESPONSE = 10701\n        const val MSG_JOYSTICK_TURN_STOP = 10702\n        const val MSG_JOYSTICK_TURN_STOP_RESPONSE = 10703\n        const val MSG_ROTATE_START = 10900\n        const val MSG_ROTATE_START_RESPONSE = 10901\n        const val MSG_ROTATE_TO_STOP = 10910\n        const val MSG_ROTATE_TO_STOP_RESPONSE = 10911\n        const val MSG_ROTATE_BY_START = 10920\n        const val MSG_ROTATE_BY_START_RESPONSE = 10921\n    }\n\n    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 128)\n    val events: SharedFlow<String> = _events\n\n    @Volatile\n    var isConnected: Boolean = false\n        private set\n\n    @Volatile\n    var connectionLabel: String = \"FTConnect未接続\"\n        private set\n\n    private var serviceMessenger: Messenger? = null\n    private var serviceBound = false\n    private var bindDeferred: CompletableDeferred<Boolean>? = null\n    private val pendingResponses = ConcurrentHashMap<Int, CompletableDeferred<Bundle?>>()\n    private val requestToResponseMap = ConcurrentHashMap<Int, Int>()\n    private val sendMutex = Mutex()\n    private val opMutex = Mutex()\n    private val joystickMutex = Mutex()\n\n    private val joystickStartEpoch = AtomicLong(0L)\n    private val joystickStopEpoch = AtomicLong(0L)\n    @Volatile private var lastJoystickStopAtMs: Long = 0L\n    @Volatile private var activeJoystickDir: Int = Int.MIN_VALUE\n    @Volatile private var activeJoystickSpeed: Int = Int.MIN_VALUE\n\n    @Volatile private var wantMonitoring: Boolean = false\n    @Volatile private var isMonitoringActive: Boolean = false\n    @Volatile private var loggedFirstMonitoringBundle: Boolean = false\n    @Volatile private var isTrackingSessionActive: Boolean = false\n    @Volatile private var isTrackingRpcStarted: Boolean = false\n    @Volatile private var isJoystickActive: Boolean = false\n    @Volatile private var isRotating: Boolean = false\n    @Volatile private var isSearching: Boolean = false\n    @Volatile private var observeAborted: Boolean = false\n\n    // Cached FTConnect settings from MSG_GET_SETTING_PARAM_RESPONSE\n    @Volatile private var cachedTargetType: Int = 0\n    @Volatile private var cachedActiveTargetId: Int = 0\n    @Volatile private var cachedUseLaser: Boolean = false\n    @Volatile private var cachedGuideLight: Boolean = true\n    @Volatile private var cachedTargetLockMode: Int = 1\n\n    private val incomingHandler = object : Handler(Looper.getMainLooper()) {\n        override fun handleMessage(msg: Message) {\n            val data = msg.data?.apply { classLoader = context.classLoader }\n            val waiter = pendingResponses.remove(msg.what)\n            if (waiter != null) {\n                waiter.complete(data)\n            } else {\n                val mappedRespWhat = requestToResponseMap.remove(msg.what)\n                if (mappedRespWhat != null) {\n                    pendingResponses.remove(mappedRespWhat)?.complete(data)\n                }\n            }\n            handleServiceNotification(msg.what, msg.arg1, msg.arg2, data)\n        }\n    }\n\n    private val clientMessenger = Messenger(incomingHandler)\n\n    private val serviceConnection = object : ServiceConnection {\n        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {\n            serviceMessenger = Messenger(service)\n            serviceBound = true\n            bindDeferred?.complete(true)\n        }\n\n        override fun onServiceDisconnected(name: ComponentName?) {\n            serviceMessenger = null\n            serviceBound = false\n            val wasConnected = isConnected\n            isConnected = false\n            wantMonitoring = false\n            isMonitoringActive = false\n            loggedFirstMonitoringBundle = false\n            isTrackingSessionActive = false\n            isTrackingRpcStarted = false\n            isJoystickActive = false\n            isRotating = false\n            isSearching = false\n            observeAborted = true\n            pendingResponses.values.forEach { it.cancel() }\n            pendingResponses.clear()\n            requestToResponseMap.clear()\n            bindDeferred?.complete(false)\n            if (wasConnected) {\n                emitJsonEvent(\"linkdown\") {\n                    put(\"reason\", \"FTConnectサービスとの接続が切断されました\")\n                }\n            }\n        }\n    }\n\n    fun isInstalled(): Boolean {\n        return runCatching {\n            val pm = context.packageManager\n            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\n                pm.getPackageInfo(FTCONNECT_PACKAGE, PackageManager.PackageInfoFlags.of(0))\n            } else {\n                @Suppress(\"DEPRECATION\")\n                pm.getPackageInfo(FTCONNECT_PACKAGE, 0)\n            }\n            true\n        }.getOrDefault(false)\n    }\n\n    private fun emitJsonEvent(type: String, builder: JSONObject.() -> Unit) {\n        val json = JSONObject().apply {\n            put(\"type\", type)\n            builder()\n        }.toString()\n        scope.launch {\n            _events.emit(json)\n        }\n    }\n\n    private fun readDoubleCompat(data: Bundle, key: String): Double {\n        if (!data.containsKey(key)) return Double.NaN\n        @Suppress(\"DEPRECATION\")\n        val raw = data.get(key) ?: return Double.NaN\n        return when (raw) {\n            is Double -> raw\n            is Float -> raw.toDouble()\n            is Number -> raw.toDouble()\n            is String -> raw.toDoubleOrNull() ?: Double.NaN\n            else -> Double.NaN\n        }\n    }\n\n    private fun summarizeBundle(data: Bundle?): String {\n        if (data == null) return \"null\"\n        return runCatching {\n            val keys = data.keySet().orEmpty()\n            if (keys.isEmpty()) return@runCatching \"{}\"\n            keys.joinToString(\", \") { k ->\n                @Suppress(\"DEPRECATION\")\n                val v = data.get(k)\n                \"$k=$v\"\n            }\n        }.getOrDefault(\"{bundle}\")\n    }\n\n    private fun appendExtraTiltAndErrorFields(target: JSONObject, arg1: Int, arg2: Int, data: Bundle?) {\n        if (arg1 != 0) target.put(\"arg1\", arg1)\n        if (arg2 != 0) target.put(\"arg2\", arg2)\n        if (data == null) return\n        val knownKeys = setOf(\n            \"observe_angle_h\",\n            \"observe_angle_v\",\n            \"observe_slant_distance\",\n            \"auto_lock_state\",\n            \"battery_state\",\n            \"error_message\"\n        )\n        for (k in data.keySet().orEmpty()) {\n            if (k in knownKeys) continue\n            val lower = k.lowercase()\n            @Suppress(\"DEPRECATION\")\n            val raw = data.get(k) ?: continue\n            if (lower.contains(\"tilt\") || lower.contains(\"level\") || lower.contains(\"comp\") || lower.contains(\"bubble\")) {\n                when (raw) {\n                    is Boolean -> if (raw && (lower.contains(\"err\") || lower.contains(\"out\") || lower.contains(\"warn\") || lower.contains(\"tilt\"))) {\n                        target.put(\"tiltOutOfRange\", true)\n                    }\n                    is Number -> {\n                        val d = raw.toDouble()\n                        if (lower.contains(\"x\") && d.isFinite()) target.put(\"tiltXSec\", d)\n                        else if (lower.contains(\"y\") && d.isFinite()) target.put(\"tiltYSec\", d)\n                        else if ((lower.contains(\"err\") || lower.contains(\"state\")) && raw.toInt() != 0) {\n                            target.put(\"extraState\", \"$k=${raw.toInt()}\")\n                        }\n                    }\n                    is String -> if (raw.isNotBlank()) target.put(\"extraTilt\", \"$k=$raw\")\n                }\n            } else if ((lower.contains(\"err\") || lower.contains(\"warn\") || lower.contains(\"status\")) && raw.toString().isNotBlank()) {\n                if (raw is Number && raw.toInt() != 0) {\n                    target.put(\"errorCode\", raw.toInt())\n                } else if (raw is String) {\n                    val existing = target.optString(\"error\", \"\")\n                    if (existing.isEmpty()) target.put(\"error\", raw)\n                }\n            }\n        }\n    }\n\n    private fun handleServiceNotification(what: Int, arg1: Int, arg2: Int, data: Bundle?) {\n        val monErr = if (what == MSG_MONITORING_GET) data?.getString(\"error_message\") else null\n        if (what != MSG_MONITORING_GET || (!loggedFirstMonitoringBundle && data != null) || !monErr.isNullOrEmpty() || arg1 != 0 || arg2 != 0) {\n            if (what == MSG_MONITORING_GET && data != null) loggedFirstMonitoringBundle = true\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC RX what=$what arg1=$arg1 arg2=$arg2 ${summarizeBundle(data)}\")\n            }\n        }\n\n        when (what) {\n            MSG_MONITORING_GET -> {\n                if (data == null) return\n                emitJsonEvent(\"monitoring\") {\n                    val ha = readDoubleCompat(data, \"observe_angle_h\")\n                    val va = readDoubleCompat(data, \"observe_angle_v\")\n                    if (ha.isFinite()) put(\"haRad\", ha)\n                    if (va.isFinite()) put(\"vaRad\", va)\n                    if (data.containsKey(\"auto_lock_state\")) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    if (data.containsKey(\"battery_state\")) {\n                        val battStr = data.getString(\"battery_state\")\n                        battStr?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n                    }\n                    val err = data.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_OBSERVE_RESPONSE -> {\n                if (data == null) return\n                emitJsonEvent(\"observe\") {\n                    val ha = readDoubleCompat(data, \"observe_angle_h\")\n                    val va = readDoubleCompat(data, \"observe_angle_v\")\n                    val sd = readDoubleCompat(data, \"observe_slant_distance\")\n                    if (ha.isFinite()) put(\"haRad\", ha)\n                    if (va.isFinite()) put(\"vaRad\", va)\n                    if (sd.isFinite() && sd > 0.001) put(\"sd\", sd)\n                    if (data.containsKey(\"auto_lock_state\")) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    if (data.containsKey(\"battery_state\")) {\n                        data.getString(\"battery_state\")?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n                    }\n                    val err = data.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_GET_SETTING_PARAM_RESPONSE -> {\n                if (data != null) {\n                    cachedTargetType = data.getInt(\"target_type\", cachedTargetType)\n                    cachedActiveTargetId = data.getInt(\"active_target_id\", cachedActiveTargetId)\n                    cachedUseLaser = data.getBoolean(\"use_laser\", cachedUseLaser)\n                    cachedGuideLight = data.getBoolean(\"guide_light\", cachedGuideLight)\n                    cachedTargetLockMode = data.getInt(\"target_lock_mode\", cachedTargetLockMode)\n                    emitJsonEvent(\"settings\") {\n                        put(\"targetType\", cachedTargetType)\n                        put(\"activeTargetId\", cachedActiveTargetId)\n                        put(\"useLaser\", cachedUseLaser)\n                        put(\"guideLight\", cachedGuideLight)\n                        put(\"targetLockMode\", cachedTargetLockMode)\n                    }\n                }\n            }\n\n            MSG_SEARCH_STATE -> {\n                emitJsonEvent(\"search_state\") {\n                    if (data?.containsKey(\"auto_lock_state\") == true) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    val err = data?.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_TRACKING_STATE_CHANGED -> {\n                emitJsonEvent(\"tracking_state\") {\n                    if (data != null) {\n                        val ha = readDoubleCompat(data, \"observe_angle_h\")\n                        val va = readDoubleCompat(data, \"observe_angle_v\")\n                        val sd = readDoubleCompat(data, \"observe_slant_distance\")\n                        if (ha.isFinite()) put(\"haRad\", ha)\n                        if (va.isFinite()) put(\"vaRad\", va)\n                        if (sd.isFinite() && sd > 0.001) put(\"sd\", sd)\n                    }\n                    if (data?.containsKey(\"auto_lock_state\") == true) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    if (data?.containsKey(\"battery_state\") == true) {\n                        data.getString(\"battery_state\")?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n                    }\n                    val err = data?.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_LINKDOWN_TRIMBLE_TS -> {\n                isConnected = false\n                wantMonitoring = false\n                isMonitoringActive = false\n                loggedFirstMonitoringBundle = false\n                isTrackingSessionActive = false\n                isTrackingRpcStarted = false\n                isJoystickActive = false\n                isRotating = false\n                isSearching = false\n                observeAborted = true\n                pendingResponses.values.forEach { it.cancel() }\n                pendingResponses.clear()\n                requestToResponseMap.clear()\n                emitJsonEvent(\"linkdown\") {\n                    put(\"reason\", \"FTConnect経由のTS通信が切断されました (LINKDOWN)\")\n                }\n            }\n\n            MSG_REQUEST_RECONNECT_WIFI -> {\n                emitJsonEvent(\"warning\") {\n                    put(\"message\", \"FTConnectからWi-Fi再接続要求を受信しました\")\n                }\n            }\n\n            else -> {\n                val err = data?.getString(\"error_message\")\n                if (!err.isNullOrEmpty()) {\n                    emitJsonEvent(\"ft_error\") {\n                        put(\"what\", what)\n                        put(\"message\", err)\n                    }\n                }\n            }\n        }\n    }\n\n    private suspend fun ensureBound(): Boolean {\n        if (serviceBound && serviceMessenger != null) return true\n        if (!isInstalled()) {\n            throw IllegalStateException(\"FTConnectアプリ (jp.co.fukuicompu.ftconnect) がインストールされていません\")\n        }\n\n        val deferred = CompletableDeferred<Boolean>()\n        bindDeferred = deferred\n        val intent = Intent().apply {\n            component = ComponentName(FTCONNECT_PACKAGE, FTCONNECT_SERVICE)\n        }\n        val started = runCatching {\n            context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)\n        }.getOrElse { err ->\n            bindDeferred = null\n            throw IllegalStateException(\"FTConnectサービスへのバインドに失敗しました: ${err.message}\")\n        }\n        if (!started) {\n            bindDeferred = null\n            throw IllegalStateException(\"FTConnectサービスを起動できませんでした\")\n        }\n\n        val ok = withTimeout(6000) { deferred.await() }\n        bindDeferred = null\n        return ok && serviceMessenger != null\n    }\n\n    private suspend fun sendFireAndForget(what: Int, bundle: Bundle? = null) {\n        sendMutex.withLock {\n            val messenger = serviceMessenger ?: throw IllegalStateException(\"FTConnect未バインド\")\n            val msg = Message.obtain(null, what).apply {\n                replyTo = clientMessenger\n                data = bundle ?: Bundle()\n            }\n            messenger.send(msg)\n        }\n    }\n\n    private suspend fun requestRaw(\n        what: Int,\n        responseWhat: Int,\n        bundle: Bundle? = null,\n        timeoutMs: Long = 8000\n    ): Bundle? {\n        val deferred = CompletableDeferred<Bundle?>()\n        pendingResponses.remove(responseWhat)?.cancel()\n        pendingResponses[responseWhat] = deferred\n        requestToResponseMap[what] = responseWhat\n        try {\n            sendFireAndForget(what, bundle)\n            return withTimeout(timeoutMs) { deferred.await() }\n        } catch (t: Throwable) {\n            pendingResponses.remove(responseWhat, deferred)\n            throw t\n        } finally {\n            requestToResponseMap.remove(what, responseWhat)\n        }\n    }\n\n    private suspend fun request(\n        what: Int,\n        responseWhat: Int,\n        bundle: Bundle? = null,\n        timeoutMs: Long = 8000\n    ): Bundle? = opMutex.withLock {\n        requestRaw(what, responseWhat, bundle, timeoutMs)\n    }\n\n    private fun ensureConnected() {\n        if (!isConnected || !serviceBound || serviceMessenger == null) {\n            throw IllegalStateException(\"FTConnect TS未接続のため指示できません\")\n        }\n    }\n\n    suspend fun connectBluetooth(address: String, deviceType: Int = 2): String {\n        if (!ensureBound()) {\n            throw IllegalStateException(\"FTConnectサービスとの接続に失敗しました\")\n        }\n\n        // 1. Check FTConnect permission\n        val permRes = request(MSG_CHECK_PERMISSION, MSG_CHECK_PERMISSION_RESPONSE, null, 6000)\n        val permOk = permRes?.getBoolean(\"check_permission_result\", false) ?: false\n        if (!permOk) {\n            val err = permRes?.getString(\"error_message\")\n            throw IllegalStateException(\n                if (!err.isNullOrEmpty()) \"FTConnect権限エラー: $err\"\n                else \"FTConnectのライセンス/利用権限チェックに失敗しました (FTConnectアプリ側で初期設定を確認してください)\"\n            )\n        }\n\n        // 2. Enable detailed error message strings\n        runCatching {\n            sendFireAndForget(MSG_ERROR_RESPONSE_MODE, Bundle().apply {\n                putBoolean(\"error_response_flag\", true)\n            })\n        }\n\n        // 3. Connect Bluetooth TS via FTConnect\n        val connBundle = Bundle().apply {\n            putString(\"connect_bluetooth_address\", address)\n            putInt(\"connect_device_type\", deviceType)\n        }\n        val connRes = request(\n            MSG_CONNECT_TS_BLUETOOTH,\n            MSG_CONNECT_TS_BLUETOOTH_RESPONSE,\n            connBundle,\n            35000\n        )\n        val connOk = connRes?.getBoolean(\"connect_bluetooth_result\", false) ?: false\n        if (!connOk) {\n            val errMsg = connRes?.getString(\"error_message\")\n            throw IllegalStateException(\n                if (!errMsg.isNullOrEmpty()) \"FTConnect BT接続失敗: $errMsg\"\n                else \"FTConnect経由でTS ($address) に接続できませんでした\"\n            )\n        }\n\n        isConnected = true\n        val modelName = when (deviceType) {\n            0 -> \"FOCUS 35\"\n            1 -> \"FOCUS 50\"\n            else -> \"Trimble S5/S9\"\n        }\n        connectionLabel = \"FTConnect ($modelName · $address)\"\n\n        // 4. Query current instrument settings and start live angle monitoring\n        wantMonitoring = true\n        loggedFirstMonitoringBundle = false\n        runCatching {\n            request(MSG_GET_SETTING_PARAM, MSG_GET_SETTING_PARAM_RESPONSE, null, 5000)\n        }\n        val monRes = runCatching {\n            request(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 5000)\n        }.getOrNull()\n        isMonitoringActive = monRes != null\n\n        return connectionLabel\n    }\n\n    private suspend fun pauseMonitoringLocked() {\n        if (!isMonitoringActive) return\n        runCatching {\n            requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 900)\n        }\n        isMonitoringActive = false\n        kotlinx.coroutines.delay(140)\n    }\n\n    private suspend fun resumeMonitoringLocked() {\n        if (!wantMonitoring || isMonitoringActive || isTrackingSessionActive || !isConnected) return\n        val res = runCatching {\n            requestRaw(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 1500)\n        }.getOrNull()\n        isMonitoringActive = res != null\n    }\n\n    private suspend fun stopActiveJoystickLocked() {\n        val wasActive = isJoystickActive\n        joystickStartEpoch.incrementAndGet()\n        joystickStopEpoch.incrementAndGet()\n        isJoystickActive = false\n        activeJoystickDir = Int.MIN_VALUE\n        activeJoystickSpeed = Int.MIN_VALUE\n        if (!wasActive) {\n            val sinceStop = System.currentTimeMillis() - lastJoystickStopAtMs\n            if (lastJoystickStopAtMs > 0L && sinceStop in 0L until 240L) {\n                kotlinx.coroutines.delay(240L - sinceStop)\n            }\n            return\n        }\n        runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }\n        lastJoystickStopAtMs = System.currentTimeMillis()\n        kotlinx.coroutines.delay(240)\n    }\n\n    suspend fun startTrackingSession(enableAutolock: Boolean = true): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        if (enableAutolock && cachedTargetLockMode == 0) {\n            runCatching {\n                val lockRes = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                    putInt(\"target_lock_mode\", 1)\n                }, 3000)\n                if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                    cachedTargetLockMode = 1\n                    emitJsonEvent(\"settings\") {\n                        put(\"targetType\", cachedTargetType)\n                        put(\"activeTargetId\", cachedActiveTargetId)\n                        put(\"useLaser\", cachedUseLaser)\n                        put(\"guideLight\", cachedGuideLight)\n                        put(\"targetLockMode\", cachedTargetLockMode)\n                    }\n                }\n            }\n        }\n        val trkRes = runCatching {\n            requestRaw(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2500)\n        }.getOrNull()\n        val trkOk = trkRes?.getBoolean(\"tracking_start_result\", trkRes.getBoolean(\"result\", false)) ?: false\n        isTrackingSessionActive = trkOk\n        isTrackingRpcStarted = trkOk\n        if (!trkOk) {\n            resumeMonitoringLocked()\n        }\n        emitJsonEvent(\"ft_log\") {\n            put(\"message\", \"IPC TX TRACKING_START(10550) ok=$trkOk (fastObserve=$trkOk)\")\n        }\n        return@withLock JSONObject().apply {\n            put(\"ok\", true)\n            put(\"trackingStarted\", trkOk)\n        }\n    }\n\n    suspend fun stopTrackingSession(): JSONObject = opMutex.withLock {\n        val hadTrk = isTrackingRpcStarted\n        isTrackingSessionActive = false\n        isTrackingRpcStarted = false\n        if (hadTrk && isConnected) {\n            runCatching {\n                requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1500)\n            }\n        }\n        if (isConnected) {\n            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n            resumeMonitoringLocked()\n        }\n        emitJsonEvent(\"ft_log\") {\n            put(\"message\", \"IPC TX TRACKING_STOP(10600) resumedMonitoring=$isMonitoringActive\")\n        }\n        return@withLock JSONObject().apply {\n            put(\"ok\", true)\n        }\n    }\n\n    private suspend fun setLockModeRaw(lockMode: Int): Boolean {\n        val lockRes = runCatching {\n            requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                putInt(\"target_lock_mode\", lockMode)\n            }, 3500)\n        }.getOrNull()\n        val ok = lockRes?.getBoolean(\"working_mode_change_result\", false) == true\n        if (ok) {\n            cachedTargetLockMode = lockMode\n        }\n        return ok\n    }\n\n    private fun extractRotateResult(res: Bundle): Boolean {\n        val err = res.getString(\"error_message\")\n        if (res.containsKey(\"rotate_result\")) return res.getBoolean(\"rotate_result\", false)\n        if (res.containsKey(\"rotate_to_result\")) return res.getBoolean(\"rotate_to_result\", false)\n        if (res.containsKey(\"rotate_start_result\")) return res.getBoolean(\"rotate_start_result\", false)\n        if (res.containsKey(\"rotate_by_result\")) return res.getBoolean(\"rotate_by_result\", false)\n        if (res.containsKey(\"result\")) return res.getBoolean(\"result\", false)\n        return err.isNullOrEmpty()\n    }\n\n    suspend fun stopObserve() {\n        observeAborted = true\n        pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.complete(\n            Bundle().apply { putBoolean(\"aborted\", true) }\n        )\n        if (isConnected) {\n            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 700) }\n        }\n    }\n\n    suspend fun observe(withDistance: Boolean): JSONObject = opMutex.withLock {\n        ensureConnected()\n        observeAborted = false\n        stopActiveJoystickLocked()\n        val what = if (withDistance) MSG_OBSERVE_VHSD else MSG_OBSERVE_VH\n        val fastMode = isTrackingSessionActive\n        if (!fastMode) {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX OBSERVE what=$what (withDistance=$withDistance, targetType=$cachedTargetType, lockMode=$cachedTargetLockMode, monitoring=$isMonitoringActive)\")\n            }\n            // Pause monitoring briefly so continuous angle polling does not collide with EDM shot\n            pauseMonitoringLocked()\n        }\n        val timeoutMs = if (fastMode) 7000L else 12000L\n        var retried = false\n        try {\n            if (observeAborted) {\n                throw CancellationException(\"観測を中止しました\")\n            }\n            pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.cancel()\n            var res = try {\n                requestRaw(what, MSG_OBSERVE_RESPONSE, null, timeoutMs)\n            } catch (err: TimeoutCancellationException) {\n                if (observeAborted) {\n                    throw CancellationException(\"観測を中止しました\")\n                }\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC OBSERVE what=$what タイムアウト(${timeoutMs}ms) -> STOP後に1回再試行\")\n                }\n                runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }\n                if (!withDistance) {\n                    throw IllegalStateException(\"FTConnect 測角応答タイムアウト\")\n                }\n                retried = true\n                kotlinx.coroutines.delay(220)\n                if (observeAborted) throw CancellationException(\"観測を中止しました\")\n                try {\n                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, 10000L)\n                } catch (_: TimeoutCancellationException) {\n                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }\n                    if (observeAborted) throw CancellationException(\"観測を中止しました\")\n                    throw IllegalStateException(\"FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)\")\n                }\n            } catch (err: CancellationException) {\n                throw CancellationException(\"観測を中止しました\")\n            } ?: throw IllegalStateException(\"FTConnect 観測応答タイムアウト (what=$what)\")\n\n            if (observeAborted || res.getBoolean(\"aborted\", false)) {\n                throw CancellationException(\"観測を中止しました\")\n            }\n\n            var err = res.getString(\"error_message\")\n            var haVal = readDoubleCompat(res, \"observe_angle_h\")\n            var vaVal = readDoubleCompat(res, \"observe_angle_v\")\n            var sdVal = readDoubleCompat(res, \"observe_slant_distance\")\n            var hasHa = haVal.isFinite()\n            var hasSd = sdVal.isFinite() && sdVal > 0.001\n\n            // Never mutate target_lock_mode or target_type during observe();\n            // if the first response returned without SD and without an instrument error (e.g. stale angle-only packet), retry once cleanly.\n            if (withDistance && !hasSd && !retried && err.isNullOrEmpty() && !observeAborted) {\n                runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n                kotlinx.coroutines.delay(200)\n                if (observeAborted) throw CancellationException(\"観測を中止しました\")\n                res = try {\n                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, 10000L) ?: res\n                } catch (_: TimeoutCancellationException) {\n                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }\n                    if (observeAborted) throw CancellationException(\"観測を中止しました\")\n                    throw IllegalStateException(\"FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)\")\n                }\n                if (observeAborted || res.getBoolean(\"aborted\", false)) {\n                    throw CancellationException(\"観測を中止しました\")\n                }\n                err = res.getString(\"error_message\")\n                haVal = readDoubleCompat(res, \"observe_angle_h\")\n                vaVal = readDoubleCompat(res, \"observe_angle_v\")\n                sdVal = readDoubleCompat(res, \"observe_slant_distance\")\n                hasHa = haVal.isFinite()\n                hasSd = sdVal.isFinite() && sdVal > 0.001\n            }\n\n            if (!err.isNullOrEmpty()) {\n                throw IllegalStateException(err)\n            }\n            if (withDistance && !hasSd) {\n                throw IllegalStateException(\"FTConnect 測距値(SD)を取得できませんでした\")\n            }\n\n            return@withLock JSONObject().apply {\n                if (hasHa) put(\"haRad\", haVal)\n                if (vaVal.isFinite()) put(\"vaRad\", vaVal)\n                if (hasSd) put(\"sd\", sdVal)\n                if (res.containsKey(\"auto_lock_state\")) put(\"prismLocked\", res.getBoolean(\"auto_lock_state\"))\n                res.getString(\"battery_state\")?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n            }\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun search(hRangeDeg: Float = 15.0f, vRangeDeg: Float = 15.0f): Boolean = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        isSearching = true\n        try {\n            if (cachedTargetLockMode == 0) {\n                runCatching {\n                    val lockRes = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                        putInt(\"target_lock_mode\", 1)\n                    }, 3000)\n                    if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                        cachedTargetLockMode = 1\n                        emitJsonEvent(\"settings\") {\n                            put(\"targetType\", cachedTargetType)\n                            put(\"activeTargetId\", cachedActiveTargetId)\n                            put(\"useLaser\", cachedUseLaser)\n                            put(\"guideLight\", cachedGuideLight)\n                            put(\"targetLockMode\", cachedTargetLockMode)\n                        }\n                    }\n                }\n            }\n            val res = requestRaw(MSG_SEARCH_START, MSG_SEARCH_START_RESPONSE, Bundle().apply {\n                putFloat(\"search_param_h\", hRangeDeg)\n                putFloat(\"search_param_v\", vRangeDeg)\n            }, 24000) ?: throw IllegalStateException(\"FTConnect プリズムサーチ応答タイムアウト\")\n            val err = res.getString(\"error_message\")\n            val ok = res.getBoolean(\"search_start_result\", false)\n            if (!ok && !err.isNullOrEmpty()) {\n                throw IllegalStateException(err)\n            }\n            return@withLock ok\n        } finally {\n            isSearching = false\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun stopSearch(): Boolean {\n        if (!isSearching) return true\n        isSearching = false\n        val res = runCatching {\n            requestRaw(MSG_SEARCH_STOP, MSG_SEARCH_STOP_RESPONSE, null, 1500)\n        }.getOrNull()\n        return res?.getBoolean(\"search_stop_result\", false) ?: false\n    }\n\n    suspend fun turnTo(haRad: Double, vaRad: Double): Boolean = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        val wasTracking = isTrackingSessionActive\n        if (wasTracking) {\n            isTrackingSessionActive = false\n            runCatching { requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }\n            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n        }\n        pauseMonitoringLocked()\n        isRotating = true\n        var restoreLockMode: Int? = null\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX ROTATE_START(10900) ha=${\"%.5f\".format(haRad)} va=${\"%.5f\".format(vaRad)} lock=$cachedTargetLockMode wasTrk=$wasTracking\")\n            }\n            val bundle = Bundle().apply {\n                putDouble(\"observe_angle_h\", haRad)\n                putDouble(\"observe_angle_v\", vaRad)\n            }\n            var res = requestRaw(MSG_ROTATE_START, MSG_ROTATE_START_RESPONSE, bundle, 14000)\n                ?: throw IllegalStateException(\"FTConnect 自動旋回応答タイムアウト\")\n            var ok = extractRotateResult(res)\n            var err = res.getString(\"error_message\")\n\n            // If Autolock / Finelock prevents slewing away from prism, temporarily drop lockMode to Manual (0) and retry once\n            if (!ok && cachedTargetLockMode != 0) {\n                val prevLock = cachedTargetLockMode\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC ROTATE_START(10900) 初回失敗 (err=${err ?: \"false\"}) -> lockMode=0 で再試行\")\n                }\n                if (setLockModeRaw(0)) {\n                    restoreLockMode = prevLock\n                    kotlinx.coroutines.delay(50)\n                    res = requestRaw(MSG_ROTATE_START, MSG_ROTATE_START_RESPONSE, Bundle().apply {\n                        putDouble(\"observe_angle_h\", haRad)\n                        putDouble(\"observe_angle_v\", vaRad)\n                    }, 14000) ?: res\n                    ok = extractRotateResult(res)\n                    err = res.getString(\"error_message\")\n                }\n            }\n\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC RX ROTATE_START_RESPONSE ok=$ok ${summarizeBundle(res)}\")\n            }\n            if (!ok) {\n                throw IllegalStateException(\n                    err?.takeIf { it.isNotEmpty() } ?: \"FTConnect 自動旋回が拒否または完了しませんでした\"\n                )\n            }\n            return@withLock true\n        } finally {\n            isRotating = false\n            restoreLockMode?.let { prevLock ->\n                if (isConnected) {\n                    kotlinx.coroutines.delay(120)\n                    if (!setLockModeRaw(prevLock)) {\n                        kotlinx.coroutines.delay(180)\n                        setLockModeRaw(prevLock)\n                    }\n                }\n            }\n            if (wasTracking && isConnected) {\n                val trkRes = runCatching {\n                    requestRaw(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2000)\n                }.getOrNull()\n                val trkOk = trkRes?.getBoolean(\"tracking_start_result\", trkRes.getBoolean(\"result\", false)) ?: false\n                isTrackingSessionActive = trkOk\n                if (!trkOk) resumeMonitoringLocked()\n            } else {\n                resumeMonitoringLocked()\n            }\n        }\n    }\n\n    suspend fun turnBy(\n        deltaHaRad: Double,\n        deltaVaRad: Double,\n        allowLockFallback: Boolean = true\n    ): Boolean = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        val wasTracking = isTrackingSessionActive\n        if (wasTracking) {\n            isTrackingSessionActive = false\n            runCatching { requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }\n            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n        }\n        pauseMonitoringLocked()\n        isRotating = true\n        var restoreLockMode: Int? = null\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX ROTATE_BY_START(10920) dHa=${\"%.5f\".format(deltaHaRad)} dVa=${\"%.5f\".format(deltaVaRad)} lock=$cachedTargetLockMode wasTrk=$wasTracking\")\n            }\n            var res = requestRaw(MSG_ROTATE_BY_START, MSG_ROTATE_BY_START_RESPONSE, Bundle().apply {\n                putDouble(\"observe_angle_h\", deltaHaRad)\n                putDouble(\"observe_angle_v\", deltaVaRad)\n            }, 14000) ?: throw IllegalStateException(\"FTConnect 相対旋回応答タイムアウト\")\n            var ok = extractRotateResult(res)\n            var err = res.getString(\"error_message\")\n\n            if (allowLockFallback && !ok && cachedTargetLockMode != 0) {\n                val prevLock = cachedTargetLockMode\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC ROTATE_BY_START(10920) 初回失敗 (err=${err ?: \"false\"}) -> lockMode=0 で再試行\")\n                }\n                if (setLockModeRaw(0)) {\n                    restoreLockMode = prevLock\n                    kotlinx.coroutines.delay(50)\n                    res = requestRaw(MSG_ROTATE_BY_START, MSG_ROTATE_BY_START_RESPONSE, Bundle().apply {\n                        putDouble(\"observe_angle_h\", deltaHaRad)\n                        putDouble(\"observe_angle_v\", deltaVaRad)\n                    }, 14000) ?: res\n                    ok = extractRotateResult(res)\n                    err = res.getString(\"error_message\")\n                }\n            }\n\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC RX ROTATE_BY_START_RESPONSE ok=$ok ${summarizeBundle(res)}\")\n            }\n            if (!ok) {\n                throw IllegalStateException(\n                    err?.takeIf { it.isNotEmpty() } ?: \"FTConnect 相対旋回が拒否または完了しませんでした\"\n                )\n            }\n            return@withLock true\n        } finally {\n            isRotating = false\n            restoreLockMode?.let { prevLock ->\n                if (isConnected) {\n                    kotlinx.coroutines.delay(120)\n                    if (!setLockModeRaw(prevLock)) {\n                        kotlinx.coroutines.delay(180)\n                        setLockModeRaw(prevLock)\n                    }\n                }\n            }\n            if (wasTracking && isConnected) {\n                val trkRes = runCatching {\n                    requestRaw(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2000)\n                }.getOrNull()\n                val trkOk = trkRes?.getBoolean(\"tracking_start_result\", trkRes.getBoolean(\"result\", false)) ?: false\n                isTrackingSessionActive = trkOk\n                if (!trkOk) resumeMonitoringLocked()\n            } else {\n                resumeMonitoringLocked()\n            }\n        }\n    }\n\n    suspend fun startJoystick(direction: Int, speed: Int): Boolean {\n        ensureConnected()\n        val clampedSpeed = speed.coerceIn(0, 3)\n        val myStartEpoch = joystickStartEpoch.incrementAndGet()\n        val stopEpochAtEntry = joystickStopEpoch.get()\n        return joystickMutex.withLock {\n            if (joystickStopEpoch.get() != stopEpochAtEntry || joystickStartEpoch.get() != myStartEpoch) {\n                return@withLock false\n            }\n            if (opMutex.isLocked) {\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC JOYSTICK skipped while operation busy (dir=$direction speed=$clampedSpeed)\")\n                }\n                return@withLock false\n            }\n            isJoystickActive = true\n            activeJoystickDir = direction\n            activeJoystickSpeed = clampedSpeed\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX JOYSTICK dir=$direction speed=$clampedSpeed\")\n            }\n            val res = runCatching {\n                requestRaw(MSG_JOYSTICK_TURN_START, MSG_JOYSTICK_TURN_START_RESPONSE, Bundle().apply {\n                    putInt(\"joystick_turn_direction\", direction)\n                    putInt(\"joystick_turn_speed\", clampedSpeed)\n                }, 2500)\n            }.getOrNull()\n            // Only send STOP if an explicit stop was requested while startJoystick was in flight;\n            // never stop the servo when superseded by a newer startJoystick (keep-alive or direction change).\n            if (joystickStopEpoch.get() != stopEpochAtEntry) {\n                isJoystickActive = false\n                activeJoystickDir = Int.MIN_VALUE\n                activeJoystickSpeed = Int.MIN_VALUE\n                runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }\n                lastJoystickStopAtMs = System.currentTimeMillis()\n                return@withLock false\n            }\n            val err = res?.getString(\"error_message\")\n            val explicitOk = when {\n                res == null -> false\n                res.containsKey(\"joystick_turn_start_result\") -> res.getBoolean(\"joystick_turn_start_result\", false)\n                res.containsKey(\"result\") -> res.getBoolean(\"result\", false)\n                else -> err.isNullOrEmpty()\n            }\n            if (!err.isNullOrEmpty()) {\n                isJoystickActive = false\n                activeJoystickDir = Int.MIN_VALUE\n                activeJoystickSpeed = Int.MIN_VALUE\n                emitJsonEvent(\"ft_error\") {\n                    put(\"what\", MSG_JOYSTICK_TURN_START)\n                    put(\"message\", err)\n                }\n                return@withLock false\n            }\n            if (res != null && !explicitOk) {\n                isJoystickActive = false\n                activeJoystickDir = Int.MIN_VALUE\n                activeJoystickSpeed = Int.MIN_VALUE\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC RX JOYSTICK_START rejected (dir=$direction speed=$clampedSpeed) ${summarizeBundle(res)}\")\n                }\n                return@withLock false\n            }\n            if (res != null && !res.isEmpty) {\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC RX JOYSTICK_START ${summarizeBundle(res)}\")\n                }\n            }\n            res != null\n        }\n    }\n\n    suspend fun stopJoystick() {\n        joystickStartEpoch.incrementAndGet()\n        joystickStopEpoch.incrementAndGet()\n        val wasRotating = isRotating\n        val wasSearching = isSearching\n        isJoystickActive = false\n        activeJoystickDir = Int.MIN_VALUE\n        activeJoystickSpeed = Int.MIN_VALUE\n        isRotating = false\n        isSearching = false\n        if (!isConnected) return\n        // Never block on joystickMutex or opMutex so release-stop always fires immediately\n        runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }\n        lastJoystickStopAtMs = System.currentTimeMillis()\n        if (wasRotating) {\n            runCatching { requestRaw(MSG_ROTATE_TO_STOP, MSG_ROTATE_TO_STOP_RESPONSE, null, 700) }\n        }\n        if (wasSearching) {\n            runCatching { requestRaw(MSG_SEARCH_STOP, MSG_SEARCH_STOP_RESPONSE, null, 700) }\n        }\n    }\n\n    suspend fun setLockMode(lockMode: Int): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX SET_LOCK_MODE lockMode=$lockMode (cached=$cachedTargetLockMode)\")\n            }\n            val res = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                putInt(\"target_lock_mode\", lockMode)\n            }, 5000) ?: throw IllegalStateException(\"FTConnect 追尾モード変更タイムアウト\")\n            val ok = res.getBoolean(\"working_mode_change_result\", false)\n            val err = res.getString(\"error_message\")\n            if (ok) {\n                cachedTargetLockMode = lockMode\n            } else if (!err.isNullOrEmpty()) {\n                throw IllegalStateException(err)\n            } else {\n                throw IllegalStateException(\"FTConnect 追尾モード変更が拒否されました (lockMode=$lockMode)\")\n            }\n            return@withLock JSONObject().apply {\n                put(\"ok\", ok)\n                put(\"targetLockMode\", lockMode)\n            }\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setTargetAndLaser(\n        targetType: Int,\n        activeTargetId: Int,\n        useLaser: Boolean,\n        guideLight: Boolean,\n        targetLockMode: Int? = null\n    ): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            val resolvedTargetId = if (activeTargetId > 0) activeTargetId else cachedActiveTargetId\n            var effectiveLockMode = if (targetType == 1) 0 else (targetLockMode ?: cachedTargetLockMode)\n            if (targetType == 1 && cachedTargetLockMode != 0) {\n                val lockRes = runCatching {\n                    requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                        putInt(\"target_lock_mode\", 0)\n                    }, 3500)\n                }.getOrNull()\n                if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                    cachedTargetLockMode = 0\n                }\n                effectiveLockMode = 0\n            }\n\n            emitJsonEvent(\"ft_log\") {\n                put(\n                    \"message\",\n                    \"IPC TX SET_SETTING_PARAM targetType=$targetType targetId=$resolvedTargetId useLaser=$useLaser guideLight=$guideLight lockMode=$effectiveLockMode\"\n                )\n            }\n\n            suspend fun sendSettingParam(tType: Int, lMode: Int): Bundle? {\n                return requestRaw(MSG_SET_SETTING_PARAM, MSG_SET_SETTING_PARAM_RESPONSE, Bundle().apply {\n                    putInt(\"target_type\", tType)\n                    putInt(\"active_target_id\", resolvedTargetId)\n                    putBoolean(\"use_laser\", useLaser)\n                    putBoolean(\"guide_light\", guideLight)\n                    putInt(\"target_lock_mode\", lMode)\n                }, 5000)\n            }\n\n            var appliedTargetType = targetType\n            var res = sendSettingParam(targetType, effectiveLockMode)\n                ?: throw IllegalStateException(\"FTConnect ターゲット/レーザー設定タイムアウト\")\n            var ok = res.getBoolean(\"set_parameter_result\", false)\n            var err = res.getString(\"error_message\")\n\n            // Reflective sheet fallback: try manual lock (0) or standard targetType=0 if rejected\n            if (!ok && targetType == 2) {\n                if (effectiveLockMode != 0) {\n                    val lockRes = runCatching {\n                        requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                            putInt(\"target_lock_mode\", 0)\n                        }, 3000)\n                    }.getOrNull()\n                    if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                        effectiveLockMode = 0\n                        cachedTargetLockMode = 0\n                    }\n                    res = sendSettingParam(2, effectiveLockMode) ?: res\n                    ok = res.getBoolean(\"set_parameter_result\", false)\n                    err = res.getString(\"error_message\")\n                }\n                if (!ok) {\n                    val fallbackRes = sendSettingParam(0, effectiveLockMode)\n                    if (fallbackRes?.getBoolean(\"set_parameter_result\", false) == true) {\n                        appliedTargetType = 0\n                        ok = true\n                        err = null\n                    }\n                }\n            }\n\n            if (ok) {\n                cachedTargetType = appliedTargetType\n                cachedActiveTargetId = resolvedTargetId\n                cachedUseLaser = useLaser\n                cachedGuideLight = guideLight\n                cachedTargetLockMode = effectiveLockMode\n            } else {\n                throw IllegalStateException(\n                    if (!err.isNullOrEmpty()) err else \"FTConnect ターゲット/レーザー設定が拒否されました\"\n                )\n            }\n            return@withLock JSONObject().apply {\n                put(\"ok\", ok)\n                put(\"targetType\", appliedTargetType)\n                put(\"activeTargetId\", resolvedTargetId)\n                put(\"useLaser\", useLaser)\n                put(\"guideLight\", guideLight)\n                put(\"targetLockMode\", cachedTargetLockMode)\n            }\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setGuideLight(enabled: Boolean): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX SET_GUIDELIGHT enabled=$enabled\")\n            }\n            val res = runCatching {\n                requestRaw(MSG_SET_GUIDELIGHT, MSG_SET_GUIDELIGHT_RESPONSE, Bundle().apply {\n                    putBoolean(\"guide_light\", enabled)\n                }, 4000)\n            }.getOrNull()\n            val directOk = res?.getBoolean(\"guide_light_result\", false) ?: false\n            val directErr = res?.getString(\"error_message\")\n\n            if (directOk) {\n                cachedGuideLight = enabled\n                return@withLock JSONObject().apply {\n                    put(\"ok\", true)\n                    put(\"guideLight\", enabled)\n                    put(\"method\", \"MSG_SET_GUIDELIGHT\")\n                }\n            }\n\n            // Fallback: Some Trimble S5 / FTConnect builds apply guide_light via MSG_SET_SETTING_PARAM (10210)\n            emitJsonEvent(\"ft_log\") {\n                put(\n                    \"message\",\n                    \"IPC SET_GUIDELIGHT(10260) 未成功 (ok=$directOk err=${directErr ?: \"timeout\"}) -> SET_SETTING_PARAM(10210) へフォールバック\"\n                )\n            }\n            val safeLockMode = if (cachedTargetType == 1) 0 else cachedTargetLockMode\n            val paramRes = requestRaw(MSG_SET_SETTING_PARAM, MSG_SET_SETTING_PARAM_RESPONSE, Bundle().apply {\n                putInt(\"target_type\", cachedTargetType)\n                putInt(\"active_target_id\", cachedActiveTargetId)\n                putBoolean(\"use_laser\", cachedUseLaser)\n                putBoolean(\"guide_light\", enabled)\n                putInt(\"target_lock_mode\", safeLockMode)\n            }, 4500)\n            val paramOk = paramRes?.getBoolean(\"set_parameter_result\", false) ?: false\n            val paramErr = paramRes?.getString(\"error_message\")\n            if (paramOk) {\n                cachedGuideLight = enabled\n                return@withLock JSONObject().apply {\n                    put(\"ok\", true)\n                    put(\"guideLight\", enabled)\n                    put(\"method\", \"MSG_SET_SETTING_PARAM\")\n                }\n            }\n\n            val errMsg = paramErr?.takeIf { it.isNotEmpty() }\n                ?: directErr?.takeIf { it.isNotEmpty() }\n                ?: \"FTConnect ガイドライト設定が応答しませんでした (10260/10210)\"\n            throw IllegalStateException(errMsg)\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setStatusLight(enabled: Boolean): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            val res = requestRaw(MSG_SET_STATUS_LIGHT, MSG_SET_STATUS_LIGHT_RESPONSE, Bundle().apply {\n                putBoolean(\"status_light\", enabled)\n            }, 4500) ?: throw IllegalStateException(\"FTConnect ステータスライト応答タイムアウト\")\n            val ok = res.getBoolean(\"status_light_result\", false)\n            val err = res.getString(\"error_message\")\n            if (!ok) {\n                throw IllegalStateException(\n                    if (!err.isNullOrEmpty()) err else \"FTConnect ステータスライト設定が拒否されました\"\n                )\n            }\n            return@withLock JSONObject().apply {\n                put(\"ok\", true)\n                put(\"statusLight\", enabled)\n            }\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setZeroHorizonAngle(angleRad: Double) {\n        ensureConnected()\n        sendFireAndForget(MSG_SET_ZERO_HORIZON_ANGLE, Bundle().apply {\n            putDouble(\"zero_horizon_Angle\", angleRad)\n        })\n    }\n\n    suspend fun close() {\n        val wasConnected = isConnected\n        isConnected = false\n        wantMonitoring = false\n        isMonitoringActive = false\n        loggedFirstMonitoringBundle = false\n        isTrackingSessionActive = false\n        isTrackingRpcStarted = false\n        joystickStartEpoch.incrementAndGet()\n        joystickStopEpoch.incrementAndGet()\n        isJoystickActive = false\n        activeJoystickDir = Int.MIN_VALUE\n        activeJoystickSpeed = Int.MIN_VALUE\n        isRotating = false\n        isSearching = false\n        observeAborted = true\n        if (serviceBound && serviceMessenger != null) {\n            if (wasConnected) {\n                runCatching { requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 1000) }\n                runCatching { requestRaw(MSG_DISCONNECT_TRIMBLE_TS, MSG_DISCONNECT_TRIMBLE_TS_RESPONSE, null, 1500) }\n            }\n            runCatching { context.unbindService(serviceConnection) }\n        }\n        serviceBound = false\n        serviceMessenger = null\n        pendingResponses.values.forEach { it.cancel() }\n        pendingResponses.clear()\n        requestToResponseMap.clear()\n        connectionLabel = \"FTConnect未接続\"\n    }\n}\n"
+		content: "package com.fieldsurvey.s5.transport\n\nimport android.content.ComponentName\nimport android.content.Context\nimport android.content.Intent\nimport android.content.ServiceConnection\nimport android.content.pm.PackageManager\nimport android.os.Build\nimport android.os.Bundle\nimport android.os.Handler\nimport android.os.IBinder\nimport android.os.Looper\nimport android.os.Message\nimport android.os.Messenger\nimport kotlinx.coroutines.CancellationException\nimport kotlinx.coroutines.CompletableDeferred\nimport kotlinx.coroutines.CoroutineScope\nimport kotlinx.coroutines.NonCancellable\nimport kotlinx.coroutines.TimeoutCancellationException\nimport kotlinx.coroutines.flow.MutableSharedFlow\nimport kotlinx.coroutines.flow.SharedFlow\nimport kotlinx.coroutines.launch\nimport kotlinx.coroutines.sync.Mutex\nimport kotlinx.coroutines.sync.withLock\nimport kotlinx.coroutines.withContext\nimport kotlinx.coroutines.withTimeout\nimport kotlinx.coroutines.withTimeoutOrNull\nimport org.json.JSONObject\nimport java.util.concurrent.ConcurrentHashMap\nimport java.util.concurrent.atomic.AtomicLong\n\n/**\n * IPC client for Fukui Computer FTConnect (`jp.co.fukuicompu.FTConnect.Service`),\n * allowing Trimble S5 / S9 / FOCUS 35 / FOCUS 50 control via the installed FTConnect\n * Android Messenger service without needing proprietary 0xA1 SLIP keys directly.\n */\nclass FtConnectTransport(\n    private val context: Context,\n    private val scope: CoroutineScope\n) {\n    companion object {\n        const val FTCONNECT_PACKAGE = \"jp.co.fukuicompu.ftconnect\"\n        const val FTCONNECT_SERVICE = \"jp.co.fukuicompu.FTConnect.Service\"\n\n        // Handshake & Session\n        const val MSG_CHECK_PERMISSION = 10015\n        const val MSG_CHECK_PERMISSION_RESPONSE = 10016\n        const val MSG_CONNECT_TS_BLUETOOTH = 10050\n        const val MSG_CONNECT_TS_BLUETOOTH_RADIO = 10051\n        const val MSG_CONNECT_TS_BLUETOOTH_RESPONSE = 10055\n        const val MSG_CONNECT_TS_WIFI = 10060\n        const val MSG_CONNECT_TS_WIFI_RESPONSE = 10065\n        const val MSG_REQUEST_RECONNECT_WIFI = 10066\n        const val MSG_DISCONNECT_TRIMBLE_TS = 10100\n        const val MSG_DISCONNECT_TRIMBLE_TS_RESPONSE = 10101\n        const val MSG_LINKDOWN_TRIMBLE_TS = 10102\n        const val MSG_ERROR_RESPONSE_MODE = 20000\n\n        // Parameters & Target / Lights\n        const val MSG_GET_SETTING_PARAM = 10200\n        const val MSG_GET_SETTING_PARAM_RESPONSE = 10201\n        const val MSG_SET_SETTING_PARAM = 10210\n        const val MSG_SET_SETTING_PARAM_RESPONSE = 10211\n        const val MSG_SET_LOCK_MODE = 10244\n        const val MSG_SET_LOCK_MODE_RESPONSE = 10245\n        const val MSG_CHANGE_PRISM_TARGET = 10250\n        const val MSG_CHANGE_PRISM_TARGET_RESPONSE = 10251\n        const val MSG_GET_PRISM_TARGET = 10252\n        const val MSG_GET_PRISM_TARGET_RESPONSE = 10253\n        const val MSG_PRISM_WORKINGMODE_FIX = 10255\n        const val MSG_PRISM_WORKINGMODE_FIX_RESPONSE = 10256\n        const val MSG_SET_GUIDELIGHT = 10260\n        const val MSG_SET_GUIDELIGHT_RESPONSE = 10261\n        const val MSG_SET_STATUS_LIGHT = 10280\n        const val MSG_SET_STATUS_LIGHT_RESPONSE = 10281\n        const val MSG_SET_ZERO_HORIZON_ANGLE = 10290\n        const val MSG_SET_SEARCH_RANGE = 10291\n\n        // Search & Observation\n        const val MSG_SEARCH_START = 10300\n        const val MSG_SEARCH_START_RESPONSE = 10301\n        const val MSG_SEARCH_STATE = 10305\n        const val MSG_SEARCH_STOP = 10350\n        const val MSG_SEARCH_STOP_RESPONSE = 10351\n        const val MSG_OBSERVE_VHSD = 10500\n        const val MSG_OBSERVE_VH = 10501\n        const val MSG_OBSERVE_RESPONSE = 10510\n        const val MSG_OBSERVE_STOP = 10520\n        const val MSG_OBSERVE_STOP_RESPONSE = 10521\n\n        // Tracking & Monitoring\n        const val MSG_TRACKING_START = 10550\n        const val MSG_TRACKING_START_RESPONSE = 10551\n        const val MSG_TRACKING_STATE_CHANGED = 10556\n        const val MSG_TRACKING_STOP = 10600\n        const val MSG_TRACKING_STOP_RESPONSE = 10601\n        const val MSG_MONITORING_START = 10800\n        const val MSG_MONITORING_START_RESPONSE = 10801\n        const val MSG_MONITORING_STOP = 10805\n        const val MSG_MONITORING_STOP_RESPONSE = 10806\n        const val MSG_MONITORING_GET = 10810\n\n        // Servo & Joystick\n        const val MSG_JOYSTICK_TURN_START = 10700\n        const val MSG_JOYSTICK_TURN_START_RESPONSE = 10701\n        const val MSG_JOYSTICK_TURN_STOP = 10702\n        const val MSG_JOYSTICK_TURN_STOP_RESPONSE = 10703\n        const val MSG_ROTATE_START = 10900\n        const val MSG_ROTATE_START_RESPONSE = 10901\n        const val MSG_ROTATE_TO_STOP = 10910\n        const val MSG_ROTATE_TO_STOP_RESPONSE = 10911\n        const val MSG_ROTATE_BY_START = 10920\n        const val MSG_ROTATE_BY_START_RESPONSE = 10921\n    }\n\n    private val _events = MutableSharedFlow<String>(extraBufferCapacity = 128)\n    val events: SharedFlow<String> = _events\n\n    @Volatile\n    var isConnected: Boolean = false\n        private set\n\n    @Volatile\n    var connectionLabel: String = \"FTConnect未接続\"\n        private set\n\n    private var serviceMessenger: Messenger? = null\n    private var serviceBound = false\n    private var bindDeferred: CompletableDeferred<Boolean>? = null\n    private val pendingResponses = ConcurrentHashMap<Int, CompletableDeferred<Bundle?>>()\n    private val requestToResponseMap = ConcurrentHashMap<Int, Int>()\n    private val sendMutex = Mutex()\n    private val opMutex = Mutex()\n    private val joystickMutex = Mutex()\n\n    private val joystickStartEpoch = AtomicLong(0L)\n    private val joystickStopEpoch = AtomicLong(0L)\n    @Volatile private var lastJoystickStopAtMs: Long = 0L\n    @Volatile private var activeJoystickDir: Int = Int.MIN_VALUE\n    @Volatile private var activeJoystickSpeed: Int = Int.MIN_VALUE\n\n    @Volatile private var wantMonitoring: Boolean = false\n    @Volatile private var isMonitoringActive: Boolean = false\n    @Volatile private var loggedFirstMonitoringBundle: Boolean = false\n    @Volatile private var isTrackingSessionActive: Boolean = false\n    @Volatile private var isTrackingRpcStarted: Boolean = false\n    @Volatile private var isJoystickActive: Boolean = false\n    @Volatile private var isRotating: Boolean = false\n    @Volatile private var isSearching: Boolean = false\n    @Volatile private var isObserving: Boolean = false\n    private val observeEpoch = AtomicLong(0L)\n    @Volatile private var lastTargetSwitchAtMs: Long = 0L\n\n    // Cached FTConnect settings from MSG_GET_SETTING_PARAM_RESPONSE\n    @Volatile private var cachedTargetType: Int = 0\n    @Volatile private var cachedActiveTargetId: Int = 0\n    @Volatile private var cachedUseLaser: Boolean = false\n    @Volatile private var cachedGuideLight: Boolean = true\n    @Volatile private var cachedTargetLockMode: Int = 1\n\n    private val incomingHandler = object : Handler(Looper.getMainLooper()) {\n        override fun handleMessage(msg: Message) {\n            val data = msg.data?.apply { classLoader = context.classLoader }\n            val waiter = pendingResponses.remove(msg.what)\n            if (waiter != null) {\n                waiter.complete(data)\n            } else {\n                val mappedRespWhat = requestToResponseMap.remove(msg.what)\n                if (mappedRespWhat != null) {\n                    pendingResponses.remove(mappedRespWhat)?.complete(data)\n                }\n            }\n            handleServiceNotification(msg.what, msg.arg1, msg.arg2, data)\n        }\n    }\n\n    private val clientMessenger = Messenger(incomingHandler)\n\n    private val serviceConnection = object : ServiceConnection {\n        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {\n            serviceMessenger = Messenger(service)\n            serviceBound = true\n            bindDeferred?.complete(true)\n        }\n\n        override fun onServiceDisconnected(name: ComponentName?) {\n            serviceMessenger = null\n            serviceBound = false\n            val wasConnected = isConnected\n            isConnected = false\n            wantMonitoring = false\n            isMonitoringActive = false\n            loggedFirstMonitoringBundle = false\n            isTrackingSessionActive = false\n            isTrackingRpcStarted = false\n            isJoystickActive = false\n            isRotating = false\n            isSearching = false\n            isObserving = false\n            observeEpoch.incrementAndGet()\n            pendingResponses.values.forEach { it.cancel() }\n            pendingResponses.clear()\n            requestToResponseMap.clear()\n            bindDeferred?.complete(false)\n            if (wasConnected) {\n                emitJsonEvent(\"linkdown\") {\n                    put(\"reason\", \"FTConnectサービスとの接続が切断されました\")\n                }\n            }\n        }\n    }\n\n    fun isInstalled(): Boolean {\n        return runCatching {\n            val pm = context.packageManager\n            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {\n                pm.getPackageInfo(FTCONNECT_PACKAGE, PackageManager.PackageInfoFlags.of(0))\n            } else {\n                @Suppress(\"DEPRECATION\")\n                pm.getPackageInfo(FTCONNECT_PACKAGE, 0)\n            }\n            true\n        }.getOrDefault(false)\n    }\n\n    private fun emitJsonEvent(type: String, builder: JSONObject.() -> Unit) {\n        val json = JSONObject().apply {\n            put(\"type\", type)\n            builder()\n        }.toString()\n        scope.launch {\n            _events.emit(json)\n        }\n    }\n\n    private fun readDoubleCompat(data: Bundle, key: String): Double {\n        if (!data.containsKey(key)) return Double.NaN\n        @Suppress(\"DEPRECATION\")\n        val raw = data.get(key) ?: return Double.NaN\n        return when (raw) {\n            is Double -> raw\n            is Float -> raw.toDouble()\n            is Number -> raw.toDouble()\n            is String -> raw.toDoubleOrNull() ?: Double.NaN\n            else -> Double.NaN\n        }\n    }\n\n    private fun summarizeBundle(data: Bundle?): String {\n        if (data == null) return \"null\"\n        return runCatching {\n            val keys = data.keySet().orEmpty()\n            if (keys.isEmpty()) return@runCatching \"{}\"\n            keys.joinToString(\", \") { k ->\n                @Suppress(\"DEPRECATION\")\n                val v = data.get(k)\n                \"$k=$v\"\n            }\n        }.getOrDefault(\"{bundle}\")\n    }\n\n    private fun appendExtraTiltAndErrorFields(target: JSONObject, arg1: Int, arg2: Int, data: Bundle?) {\n        if (arg1 != 0) target.put(\"arg1\", arg1)\n        if (arg2 != 0) target.put(\"arg2\", arg2)\n        if (data == null) return\n        val knownKeys = setOf(\n            \"observe_angle_h\",\n            \"observe_angle_v\",\n            \"observe_slant_distance\",\n            \"auto_lock_state\",\n            \"battery_state\",\n            \"error_message\"\n        )\n        for (k in data.keySet().orEmpty()) {\n            if (k in knownKeys) continue\n            val lower = k.lowercase()\n            @Suppress(\"DEPRECATION\")\n            val raw = data.get(k) ?: continue\n            if (lower.contains(\"tilt\") || lower.contains(\"level\") || lower.contains(\"comp\") || lower.contains(\"bubble\")) {\n                when (raw) {\n                    is Boolean -> if (raw && (lower.contains(\"err\") || lower.contains(\"out\") || lower.contains(\"warn\") || lower.contains(\"tilt\"))) {\n                        target.put(\"tiltOutOfRange\", true)\n                    }\n                    is Number -> {\n                        val d = raw.toDouble()\n                        if (lower.contains(\"x\") && d.isFinite()) target.put(\"tiltXSec\", d)\n                        else if (lower.contains(\"y\") && d.isFinite()) target.put(\"tiltYSec\", d)\n                        else if ((lower.contains(\"err\") || lower.contains(\"state\")) && raw.toInt() != 0) {\n                            target.put(\"extraState\", \"$k=${raw.toInt()}\")\n                        }\n                    }\n                    is String -> if (raw.isNotBlank()) target.put(\"extraTilt\", \"$k=$raw\")\n                }\n            } else if ((lower.contains(\"err\") || lower.contains(\"warn\") || lower.contains(\"status\")) && raw.toString().isNotBlank()) {\n                if (raw is Number && raw.toInt() != 0) {\n                    target.put(\"errorCode\", raw.toInt())\n                } else if (raw is String) {\n                    val existing = target.optString(\"error\", \"\")\n                    if (existing.isEmpty()) target.put(\"error\", raw)\n                }\n            }\n        }\n    }\n\n    private fun handleServiceNotification(what: Int, arg1: Int, arg2: Int, data: Bundle?) {\n        val monErr = if (what == MSG_MONITORING_GET) data?.getString(\"error_message\") else null\n        if (what != MSG_MONITORING_GET || (!loggedFirstMonitoringBundle && data != null) || !monErr.isNullOrEmpty() || arg1 != 0 || arg2 != 0) {\n            if (what == MSG_MONITORING_GET && data != null) loggedFirstMonitoringBundle = true\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC RX what=$what arg1=$arg1 arg2=$arg2 ${summarizeBundle(data)}\")\n            }\n        }\n\n        when (what) {\n            MSG_MONITORING_GET -> {\n                if (data == null) return\n                emitJsonEvent(\"monitoring\") {\n                    val ha = readDoubleCompat(data, \"observe_angle_h\")\n                    val va = readDoubleCompat(data, \"observe_angle_v\")\n                    if (ha.isFinite()) put(\"haRad\", ha)\n                    if (va.isFinite()) put(\"vaRad\", va)\n                    if (data.containsKey(\"auto_lock_state\")) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    if (data.containsKey(\"battery_state\")) {\n                        val battStr = data.getString(\"battery_state\")\n                        battStr?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n                    }\n                    val err = data.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_OBSERVE_RESPONSE -> {\n                if (data == null) return\n                emitJsonEvent(\"observe\") {\n                    val ha = readDoubleCompat(data, \"observe_angle_h\")\n                    val va = readDoubleCompat(data, \"observe_angle_v\")\n                    val sd = readDoubleCompat(data, \"observe_slant_distance\")\n                    if (ha.isFinite()) put(\"haRad\", ha)\n                    if (va.isFinite()) put(\"vaRad\", va)\n                    if (sd.isFinite() && sd > 0.001) put(\"sd\", sd)\n                    if (data.containsKey(\"auto_lock_state\")) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    if (data.containsKey(\"battery_state\")) {\n                        data.getString(\"battery_state\")?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n                    }\n                    val err = data.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_GET_SETTING_PARAM_RESPONSE -> {\n                if (data != null) {\n                    cachedTargetType = data.getInt(\"target_type\", cachedTargetType)\n                    cachedActiveTargetId = data.getInt(\"active_target_id\", cachedActiveTargetId)\n                    cachedUseLaser = data.getBoolean(\"use_laser\", cachedUseLaser)\n                    cachedGuideLight = data.getBoolean(\"guide_light\", cachedGuideLight)\n                    cachedTargetLockMode = data.getInt(\"target_lock_mode\", cachedTargetLockMode)\n                    emitJsonEvent(\"settings\") {\n                        put(\"targetType\", cachedTargetType)\n                        put(\"activeTargetId\", cachedActiveTargetId)\n                        put(\"useLaser\", cachedUseLaser)\n                        put(\"guideLight\", cachedGuideLight)\n                        put(\"targetLockMode\", cachedTargetLockMode)\n                    }\n                }\n            }\n\n            MSG_SEARCH_STATE -> {\n                emitJsonEvent(\"search_state\") {\n                    if (data?.containsKey(\"auto_lock_state\") == true) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    val err = data?.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_TRACKING_STATE_CHANGED -> {\n                emitJsonEvent(\"tracking_state\") {\n                    if (data != null) {\n                        val ha = readDoubleCompat(data, \"observe_angle_h\")\n                        val va = readDoubleCompat(data, \"observe_angle_v\")\n                        val sd = readDoubleCompat(data, \"observe_slant_distance\")\n                        if (ha.isFinite()) put(\"haRad\", ha)\n                        if (va.isFinite()) put(\"vaRad\", va)\n                        if (sd.isFinite() && sd > 0.001) put(\"sd\", sd)\n                    }\n                    if (data?.containsKey(\"auto_lock_state\") == true) {\n                        put(\"prismLocked\", data.getBoolean(\"auto_lock_state\"))\n                    }\n                    if (data?.containsKey(\"battery_state\") == true) {\n                        data.getString(\"battery_state\")?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n                    }\n                    val err = data?.getString(\"error_message\")\n                    if (!err.isNullOrEmpty()) put(\"error\", err)\n                    appendExtraTiltAndErrorFields(this, arg1, arg2, data)\n                }\n            }\n\n            MSG_LINKDOWN_TRIMBLE_TS -> {\n                isConnected = false\n                wantMonitoring = false\n                isMonitoringActive = false\n                loggedFirstMonitoringBundle = false\n                isTrackingSessionActive = false\n                isTrackingRpcStarted = false\n                isJoystickActive = false\n                isRotating = false\n                isSearching = false\n                isObserving = false\n                observeEpoch.incrementAndGet()\n                pendingResponses.values.forEach { it.cancel() }\n                pendingResponses.clear()\n                requestToResponseMap.clear()\n                emitJsonEvent(\"linkdown\") {\n                    put(\"reason\", \"FTConnect経由のTS通信が切断されました (LINKDOWN)\")\n                }\n            }\n\n            MSG_REQUEST_RECONNECT_WIFI -> {\n                emitJsonEvent(\"warning\") {\n                    put(\"message\", \"FTConnectからWi-Fi再接続要求を受信しました\")\n                }\n            }\n\n            else -> {\n                val err = data?.getString(\"error_message\")\n                if (!err.isNullOrEmpty()) {\n                    emitJsonEvent(\"ft_error\") {\n                        put(\"what\", what)\n                        put(\"message\", err)\n                    }\n                }\n            }\n        }\n    }\n\n    private suspend fun ensureBound(): Boolean {\n        if (serviceBound && serviceMessenger != null) return true\n        if (!isInstalled()) {\n            throw IllegalStateException(\"FTConnectアプリ (jp.co.fukuicompu.ftconnect) がインストールされていません\")\n        }\n\n        val deferred = CompletableDeferred<Boolean>()\n        bindDeferred = deferred\n        val intent = Intent().apply {\n            component = ComponentName(FTCONNECT_PACKAGE, FTCONNECT_SERVICE)\n        }\n        val started = runCatching {\n            context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)\n        }.getOrElse { err ->\n            bindDeferred = null\n            throw IllegalStateException(\"FTConnectサービスへのバインドに失敗しました: ${err.message}\")\n        }\n        if (!started) {\n            bindDeferred = null\n            throw IllegalStateException(\"FTConnectサービスを起動できませんでした\")\n        }\n\n        val ok = withTimeout(6000) { deferred.await() }\n        bindDeferred = null\n        return ok && serviceMessenger != null\n    }\n\n    private suspend fun sendFireAndForget(what: Int, bundle: Bundle? = null) {\n        sendMutex.withLock {\n            val messenger = serviceMessenger ?: throw IllegalStateException(\"FTConnect未バインド\")\n            val msg = Message.obtain(null, what).apply {\n                replyTo = clientMessenger\n                data = bundle ?: Bundle()\n            }\n            messenger.send(msg)\n        }\n    }\n\n    private suspend fun requestRaw(\n        what: Int,\n        responseWhat: Int,\n        bundle: Bundle? = null,\n        timeoutMs: Long = 8000\n    ): Bundle? {\n        val deferred = CompletableDeferred<Bundle?>()\n        pendingResponses.remove(responseWhat)?.cancel()\n        pendingResponses[responseWhat] = deferred\n        requestToResponseMap[what] = responseWhat\n        try {\n            sendFireAndForget(what, bundle)\n            return withTimeout(timeoutMs) { deferred.await() }\n        } catch (t: Throwable) {\n            pendingResponses.remove(responseWhat, deferred)\n            throw t\n        } finally {\n            requestToResponseMap.remove(what, responseWhat)\n        }\n    }\n\n    private suspend fun request(\n        what: Int,\n        responseWhat: Int,\n        bundle: Bundle? = null,\n        timeoutMs: Long = 8000\n    ): Bundle? = opMutex.withLock {\n        requestRaw(what, responseWhat, bundle, timeoutMs)\n    }\n\n    private fun ensureConnected() {\n        if (!isConnected || !serviceBound || serviceMessenger == null) {\n            throw IllegalStateException(\"FTConnect TS未接続のため指示できません\")\n        }\n    }\n\n    suspend fun connectBluetooth(address: String, deviceType: Int = 2): String {\n        if (!ensureBound()) {\n            throw IllegalStateException(\"FTConnectサービスとの接続に失敗しました\")\n        }\n\n        // 1. Check FTConnect permission\n        val permRes = request(MSG_CHECK_PERMISSION, MSG_CHECK_PERMISSION_RESPONSE, null, 6000)\n        val permOk = permRes?.getBoolean(\"check_permission_result\", false) ?: false\n        if (!permOk) {\n            val err = permRes?.getString(\"error_message\")\n            throw IllegalStateException(\n                if (!err.isNullOrEmpty()) \"FTConnect権限エラー: $err\"\n                else \"FTConnectのライセンス/利用権限チェックに失敗しました (FTConnectアプリ側で初期設定を確認してください)\"\n            )\n        }\n\n        // 2. Enable detailed error message strings\n        runCatching {\n            sendFireAndForget(MSG_ERROR_RESPONSE_MODE, Bundle().apply {\n                putBoolean(\"error_response_flag\", true)\n            })\n        }\n\n        // 3. Connect Bluetooth TS via FTConnect\n        val connBundle = Bundle().apply {\n            putString(\"connect_bluetooth_address\", address)\n            putInt(\"connect_device_type\", deviceType)\n        }\n        val connRes = request(\n            MSG_CONNECT_TS_BLUETOOTH,\n            MSG_CONNECT_TS_BLUETOOTH_RESPONSE,\n            connBundle,\n            35000\n        )\n        val connOk = connRes?.getBoolean(\"connect_bluetooth_result\", false) ?: false\n        if (!connOk) {\n            val errMsg = connRes?.getString(\"error_message\")\n            throw IllegalStateException(\n                if (!errMsg.isNullOrEmpty()) \"FTConnect BT接続失敗: $errMsg\"\n                else \"FTConnect経由でTS ($address) に接続できませんでした\"\n            )\n        }\n\n        isConnected = true\n        val modelName = when (deviceType) {\n            0 -> \"FOCUS 35\"\n            1 -> \"FOCUS 50\"\n            else -> \"Trimble S5/S9\"\n        }\n        connectionLabel = \"FTConnect ($modelName · $address)\"\n\n        // 4. Query current instrument settings and start live angle monitoring\n        wantMonitoring = true\n        loggedFirstMonitoringBundle = false\n        runCatching {\n            request(MSG_GET_SETTING_PARAM, MSG_GET_SETTING_PARAM_RESPONSE, null, 5000)\n        }\n        val monRes = runCatching {\n            request(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 5000)\n        }.getOrNull()\n        isMonitoringActive = monRes != null\n\n        return connectionLabel\n    }\n\n    private suspend fun pauseMonitoringLocked() {\n        if (!isMonitoringActive) return\n        runCatching {\n            requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 900)\n        }\n        isMonitoringActive = false\n        kotlinx.coroutines.delay(140)\n    }\n\n    private suspend fun resumeMonitoringLocked() {\n        if (!wantMonitoring || isMonitoringActive || isTrackingSessionActive || !isConnected) return\n        val res = runCatching {\n            requestRaw(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 1500)\n        }.getOrNull()\n        isMonitoringActive = res != null\n    }\n\n    private suspend fun stopActiveJoystickLocked() {\n        val wasActive = isJoystickActive\n        joystickStartEpoch.incrementAndGet()\n        joystickStopEpoch.incrementAndGet()\n        isJoystickActive = false\n        activeJoystickDir = Int.MIN_VALUE\n        activeJoystickSpeed = Int.MIN_VALUE\n        if (!wasActive) {\n            val sinceStop = System.currentTimeMillis() - lastJoystickStopAtMs\n            if (lastJoystickStopAtMs > 0L && sinceStop in 0L until 240L) {\n                kotlinx.coroutines.delay(240L - sinceStop)\n            }\n            return\n        }\n        runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }\n        lastJoystickStopAtMs = System.currentTimeMillis()\n        kotlinx.coroutines.delay(240)\n    }\n\n    suspend fun startTrackingSession(enableAutolock: Boolean = true): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        if (enableAutolock && cachedTargetLockMode == 0) {\n            runCatching {\n                val lockRes = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                    putInt(\"target_lock_mode\", 1)\n                }, 3000)\n                if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                    cachedTargetLockMode = 1\n                    emitJsonEvent(\"settings\") {\n                        put(\"targetType\", cachedTargetType)\n                        put(\"activeTargetId\", cachedActiveTargetId)\n                        put(\"useLaser\", cachedUseLaser)\n                        put(\"guideLight\", cachedGuideLight)\n                        put(\"targetLockMode\", cachedTargetLockMode)\n                    }\n                }\n            }\n        }\n        val trkRes = runCatching {\n            requestRaw(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2500)\n        }.getOrNull()\n        val trkOk = trkRes?.getBoolean(\"tracking_start_result\", trkRes.getBoolean(\"result\", false)) ?: false\n        isTrackingSessionActive = trkOk\n        isTrackingRpcStarted = trkOk\n        if (!trkOk) {\n            resumeMonitoringLocked()\n        }\n        emitJsonEvent(\"ft_log\") {\n            put(\"message\", \"IPC TX TRACKING_START(10550) ok=$trkOk (fastObserve=$trkOk)\")\n        }\n        return@withLock JSONObject().apply {\n            put(\"ok\", true)\n            put(\"trackingStarted\", trkOk)\n        }\n    }\n\n    suspend fun stopTrackingSession(): JSONObject = opMutex.withLock {\n        val hadTrk = isTrackingRpcStarted\n        isTrackingSessionActive = false\n        isTrackingRpcStarted = false\n        if (hadTrk && isConnected) {\n            runCatching {\n                requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1500)\n            }\n        }\n        if (isConnected) {\n            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n            resumeMonitoringLocked()\n        }\n        emitJsonEvent(\"ft_log\") {\n            put(\"message\", \"IPC TX TRACKING_STOP(10600) resumedMonitoring=$isMonitoringActive\")\n        }\n        return@withLock JSONObject().apply {\n            put(\"ok\", true)\n        }\n    }\n\n    private suspend fun setLockModeRaw(lockMode: Int): Boolean {\n        val lockRes = runCatching {\n            requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                putInt(\"target_lock_mode\", lockMode)\n            }, 3500)\n        }.getOrNull()\n        val ok = lockRes?.getBoolean(\"working_mode_change_result\", false) == true\n        if (ok) {\n            cachedTargetLockMode = lockMode\n        }\n        return ok\n    }\n\n    private fun extractRotateResult(res: Bundle): Boolean {\n        val err = res.getString(\"error_message\")\n        if (res.containsKey(\"rotate_result\")) return res.getBoolean(\"rotate_result\", false)\n        if (res.containsKey(\"rotate_to_result\")) return res.getBoolean(\"rotate_to_result\", false)\n        if (res.containsKey(\"rotate_start_result\")) return res.getBoolean(\"rotate_start_result\", false)\n        if (res.containsKey(\"rotate_by_result\")) return res.getBoolean(\"rotate_by_result\", false)\n        if (res.containsKey(\"result\")) return res.getBoolean(\"result\", false)\n        return err.isNullOrEmpty()\n    }\n\n    suspend fun stopObserve() {\n        observeEpoch.incrementAndGet()\n        isObserving = false\n        pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.complete(\n            Bundle().apply { putBoolean(\"aborted\", true) }\n        )\n        if (isConnected) {\n            val stopSent = runCatching {\n                requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 700)\n                true\n            }.getOrDefault(false)\n            if (!stopSent) {\n                runCatching { sendFireAndForget(MSG_OBSERVE_STOP, null) }\n            }\n        }\n        isJoystickActive = false\n        activeJoystickDir = Int.MIN_VALUE\n        activeJoystickSpeed = Int.MIN_VALUE\n    }\n\n    suspend fun observe(withDistance: Boolean): JSONObject {\n        val myObserveEpoch = observeEpoch.get()\n        return opMutex.withLock {\n            ensureConnected()\n            if (observeEpoch.get() != myObserveEpoch) {\n                throw CancellationException(\"観測を中止しました\")\n            }\n            stopActiveJoystickLocked()\n            val what = if (withDistance) MSG_OBSERVE_VHSD else MSG_OBSERVE_VH\n            if (cachedTargetType == 1 && isTrackingSessionActive) {\n                isTrackingSessionActive = false\n                isTrackingRpcStarted = false\n                runCatching { requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }\n                kotlinx.coroutines.delay(100)\n            }\n            val fastMode = isTrackingSessionActive\n            if (!fastMode) {\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC TX OBSERVE what=$what (withDistance=$withDistance, targetType=$cachedTargetType, lockMode=$cachedTargetLockMode, monitoring=$isMonitoringActive)\")\n                }\n                // Pause monitoring briefly so continuous angle polling does not collide with EDM shot\n                pauseMonitoringLocked()\n            }\n            val sinceSwitch = System.currentTimeMillis() - lastTargetSwitchAtMs\n            if (lastTargetSwitchAtMs > 0L && sinceSwitch in 0L until 350L) {\n                kotlinx.coroutines.delay(350L - sinceSwitch)\n            }\n            val timeoutMs = if (fastMode) 7000L else if (cachedTargetType == 1) 15000L else 12000L\n            val retryTimeoutMs = if (cachedTargetType == 1) 13000L else 10000L\n            var retried = false\n            isObserving = true\n            try {\n                if (observeEpoch.get() != myObserveEpoch) {\n                    throw CancellationException(\"観測を中止しました\")\n                }\n                pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.cancel()\n                var res = try {\n                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, timeoutMs)\n                } catch (_: TimeoutCancellationException) {\n                    if (observeEpoch.get() != myObserveEpoch) {\n                        throw CancellationException(\"観測を中止しました\")\n                    }\n                    emitJsonEvent(\"ft_log\") {\n                        put(\"message\", \"IPC OBSERVE what=$what タイムアウト(${timeoutMs}ms) -> STOP後に1回再試行\")\n                    }\n                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }\n                    if (!withDistance) {\n                        throw IllegalStateException(\"FTConnect 測角応答タイムアウト\")\n                    }\n                    retried = true\n                    kotlinx.coroutines.delay(220)\n                    if (observeEpoch.get() != myObserveEpoch) throw CancellationException(\"観測を中止しました\")\n                    try {\n                        requestRaw(what, MSG_OBSERVE_RESPONSE, null, retryTimeoutMs)\n                    } catch (_: TimeoutCancellationException) {\n                        runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }\n                        if (observeEpoch.get() != myObserveEpoch) throw CancellationException(\"観測を中止しました\")\n                        throw IllegalStateException(\"FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)\")\n                    }\n                } catch (_: CancellationException) {\n                    throw CancellationException(\"観測を中止しました\")\n                } ?: throw IllegalStateException(\"FTConnect 観測応答タイムアウト (what=$what)\")\n\n                if (observeEpoch.get() != myObserveEpoch || res.getBoolean(\"aborted\", false)) {\n                    throw CancellationException(\"観測を中止しました\")\n                }\n\n                var err = res.getString(\"error_message\")\n                var haVal = readDoubleCompat(res, \"observe_angle_h\")\n                var vaVal = readDoubleCompat(res, \"observe_angle_v\")\n                var sdVal = readDoubleCompat(res, \"observe_slant_distance\")\n                var hasHa = haVal.isFinite()\n                var hasSd = sdVal.isFinite() && sdVal > 0.001\n\n                // Never mutate target_lock_mode or target_type during observe();\n                // if the first response returned without SD and without an instrument error (e.g. stale angle-only packet), retry once cleanly.\n                if (withDistance && !hasSd && !retried && err.isNullOrEmpty() && observeEpoch.get() == myObserveEpoch) {\n                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n                    kotlinx.coroutines.delay(200)\n                    if (observeEpoch.get() != myObserveEpoch) throw CancellationException(\"観測を中止しました\")\n                    res = try {\n                        requestRaw(what, MSG_OBSERVE_RESPONSE, null, retryTimeoutMs) ?: res\n                    } catch (_: TimeoutCancellationException) {\n                        runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }\n                        if (observeEpoch.get() != myObserveEpoch) throw CancellationException(\"観測を中止しました\")\n                        throw IllegalStateException(\"FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)\")\n                    }\n                    if (observeEpoch.get() != myObserveEpoch || res.getBoolean(\"aborted\", false)) {\n                        throw CancellationException(\"観測を中止しました\")\n                    }\n                    err = res.getString(\"error_message\")\n                    haVal = readDoubleCompat(res, \"observe_angle_h\")\n                    vaVal = readDoubleCompat(res, \"observe_angle_v\")\n                    sdVal = readDoubleCompat(res, \"observe_slant_distance\")\n                    hasHa = haVal.isFinite()\n                    hasSd = sdVal.isFinite() && sdVal > 0.001\n                }\n\n                if (!err.isNullOrEmpty()) {\n                    throw IllegalStateException(err)\n                }\n                if (withDistance && !hasSd) {\n                    throw IllegalStateException(\"FTConnect 測距値(SD)を取得できませんでした\")\n                }\n\n                return@withLock JSONObject().apply {\n                    if (hasHa) put(\"haRad\", haVal)\n                    if (vaVal.isFinite()) put(\"vaRad\", vaVal)\n                    if (hasSd) put(\"sd\", sdVal)\n                    if (res.containsKey(\"auto_lock_state\")) put(\"prismLocked\", res.getBoolean(\"auto_lock_state\"))\n                    res.getString(\"battery_state\")?.toIntOrNull()?.let { put(\"batteryPct\", it) }\n                }\n            } finally {\n                isObserving = false\n                withContext(NonCancellable) {\n                    withTimeoutOrNull(1200) {\n                        resumeMonitoringLocked()\n                    }\n                }\n            }\n        }\n    }\n\n    suspend fun search(hRangeDeg: Float = 15.0f, vRangeDeg: Float = 15.0f): Boolean = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        isSearching = true\n        try {\n            if (cachedTargetLockMode == 0) {\n                runCatching {\n                    val lockRes = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                        putInt(\"target_lock_mode\", 1)\n                    }, 3000)\n                    if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                        cachedTargetLockMode = 1\n                        emitJsonEvent(\"settings\") {\n                            put(\"targetType\", cachedTargetType)\n                            put(\"activeTargetId\", cachedActiveTargetId)\n                            put(\"useLaser\", cachedUseLaser)\n                            put(\"guideLight\", cachedGuideLight)\n                            put(\"targetLockMode\", cachedTargetLockMode)\n                        }\n                    }\n                }\n            }\n            val res = requestRaw(MSG_SEARCH_START, MSG_SEARCH_START_RESPONSE, Bundle().apply {\n                putFloat(\"search_param_h\", hRangeDeg)\n                putFloat(\"search_param_v\", vRangeDeg)\n            }, 24000) ?: throw IllegalStateException(\"FTConnect プリズムサーチ応答タイムアウト\")\n            val err = res.getString(\"error_message\")\n            val ok = res.getBoolean(\"search_start_result\", false)\n            if (!ok && !err.isNullOrEmpty()) {\n                throw IllegalStateException(err)\n            }\n            return@withLock ok\n        } finally {\n            isSearching = false\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun stopSearch(): Boolean {\n        if (!isSearching) return true\n        isSearching = false\n        val res = runCatching {\n            requestRaw(MSG_SEARCH_STOP, MSG_SEARCH_STOP_RESPONSE, null, 1500)\n        }.getOrNull()\n        return res?.getBoolean(\"search_stop_result\", false) ?: false\n    }\n\n    suspend fun turnTo(haRad: Double, vaRad: Double): Boolean = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        val wasTracking = isTrackingSessionActive\n        if (wasTracking) {\n            isTrackingSessionActive = false\n            runCatching { requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }\n            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n        }\n        pauseMonitoringLocked()\n        isRotating = true\n        var restoreLockMode: Int? = null\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX ROTATE_START(10900) ha=${\"%.5f\".format(haRad)} va=${\"%.5f\".format(vaRad)} lock=$cachedTargetLockMode wasTrk=$wasTracking\")\n            }\n            val bundle = Bundle().apply {\n                putDouble(\"observe_angle_h\", haRad)\n                putDouble(\"observe_angle_v\", vaRad)\n            }\n            var res = requestRaw(MSG_ROTATE_START, MSG_ROTATE_START_RESPONSE, bundle, 14000)\n                ?: throw IllegalStateException(\"FTConnect 自動旋回応答タイムアウト\")\n            var ok = extractRotateResult(res)\n            var err = res.getString(\"error_message\")\n\n            // If Autolock / Finelock prevents slewing away from prism, temporarily drop lockMode to Manual (0) and retry once\n            if (!ok && cachedTargetLockMode != 0) {\n                val prevLock = cachedTargetLockMode\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC ROTATE_START(10900) 初回失敗 (err=${err ?: \"false\"}) -> lockMode=0 で再試行\")\n                }\n                if (setLockModeRaw(0)) {\n                    restoreLockMode = prevLock\n                    kotlinx.coroutines.delay(50)\n                    res = requestRaw(MSG_ROTATE_START, MSG_ROTATE_START_RESPONSE, Bundle().apply {\n                        putDouble(\"observe_angle_h\", haRad)\n                        putDouble(\"observe_angle_v\", vaRad)\n                    }, 14000) ?: res\n                    ok = extractRotateResult(res)\n                    err = res.getString(\"error_message\")\n                }\n            }\n\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC RX ROTATE_START_RESPONSE ok=$ok ${summarizeBundle(res)}\")\n            }\n            if (!ok) {\n                throw IllegalStateException(\n                    err?.takeIf { it.isNotEmpty() } ?: \"FTConnect 自動旋回が拒否または完了しませんでした\"\n                )\n            }\n            return@withLock true\n        } finally {\n            isRotating = false\n            restoreLockMode?.let { prevLock ->\n                if (isConnected) {\n                    kotlinx.coroutines.delay(120)\n                    if (!setLockModeRaw(prevLock)) {\n                        kotlinx.coroutines.delay(180)\n                        setLockModeRaw(prevLock)\n                    }\n                }\n            }\n            if (wasTracking && isConnected) {\n                val trkRes = runCatching {\n                    requestRaw(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2000)\n                }.getOrNull()\n                val trkOk = trkRes?.getBoolean(\"tracking_start_result\", trkRes.getBoolean(\"result\", false)) ?: false\n                isTrackingSessionActive = trkOk\n                if (!trkOk) resumeMonitoringLocked()\n            } else {\n                resumeMonitoringLocked()\n            }\n        }\n    }\n\n    suspend fun turnBy(\n        deltaHaRad: Double,\n        deltaVaRad: Double,\n        allowLockFallback: Boolean = true\n    ): Boolean = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        val wasTracking = isTrackingSessionActive\n        if (wasTracking) {\n            isTrackingSessionActive = false\n            runCatching { requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }\n            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }\n        }\n        pauseMonitoringLocked()\n        isRotating = true\n        var restoreLockMode: Int? = null\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX ROTATE_BY_START(10920) dHa=${\"%.5f\".format(deltaHaRad)} dVa=${\"%.5f\".format(deltaVaRad)} lock=$cachedTargetLockMode wasTrk=$wasTracking\")\n            }\n            var res = requestRaw(MSG_ROTATE_BY_START, MSG_ROTATE_BY_START_RESPONSE, Bundle().apply {\n                putDouble(\"observe_angle_h\", deltaHaRad)\n                putDouble(\"observe_angle_v\", deltaVaRad)\n            }, 14000) ?: throw IllegalStateException(\"FTConnect 相対旋回応答タイムアウト\")\n            var ok = extractRotateResult(res)\n            var err = res.getString(\"error_message\")\n\n            if (allowLockFallback && !ok && cachedTargetLockMode != 0) {\n                val prevLock = cachedTargetLockMode\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC ROTATE_BY_START(10920) 初回失敗 (err=${err ?: \"false\"}) -> lockMode=0 で再試行\")\n                }\n                if (setLockModeRaw(0)) {\n                    restoreLockMode = prevLock\n                    kotlinx.coroutines.delay(50)\n                    res = requestRaw(MSG_ROTATE_BY_START, MSG_ROTATE_BY_START_RESPONSE, Bundle().apply {\n                        putDouble(\"observe_angle_h\", deltaHaRad)\n                        putDouble(\"observe_angle_v\", deltaVaRad)\n                    }, 14000) ?: res\n                    ok = extractRotateResult(res)\n                    err = res.getString(\"error_message\")\n                }\n            }\n\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC RX ROTATE_BY_START_RESPONSE ok=$ok ${summarizeBundle(res)}\")\n            }\n            if (!ok) {\n                throw IllegalStateException(\n                    err?.takeIf { it.isNotEmpty() } ?: \"FTConnect 相対旋回が拒否または完了しませんでした\"\n                )\n            }\n            return@withLock true\n        } finally {\n            isRotating = false\n            restoreLockMode?.let { prevLock ->\n                if (isConnected) {\n                    kotlinx.coroutines.delay(120)\n                    if (!setLockModeRaw(prevLock)) {\n                        kotlinx.coroutines.delay(180)\n                        setLockModeRaw(prevLock)\n                    }\n                }\n            }\n            if (wasTracking && isConnected) {\n                val trkRes = runCatching {\n                    requestRaw(MSG_TRACKING_START, MSG_TRACKING_START_RESPONSE, null, 2000)\n                }.getOrNull()\n                val trkOk = trkRes?.getBoolean(\"tracking_start_result\", trkRes.getBoolean(\"result\", false)) ?: false\n                isTrackingSessionActive = trkOk\n                if (!trkOk) resumeMonitoringLocked()\n            } else {\n                resumeMonitoringLocked()\n            }\n        }\n    }\n\n    suspend fun startJoystick(direction: Int, speed: Int): Boolean {\n        ensureConnected()\n        val clampedSpeed = speed.coerceIn(0, 3)\n        val myStartEpoch = joystickStartEpoch.incrementAndGet()\n        val stopEpochAtEntry = joystickStopEpoch.get()\n        return joystickMutex.withLock {\n            if (joystickStopEpoch.get() != stopEpochAtEntry || joystickStartEpoch.get() != myStartEpoch) {\n                return@withLock false\n            }\n            if (isObserving || isRotating || isSearching) {\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC JOYSTICK skipped while operation busy (obs=$isObserving rot=$isRotating search=$isSearching dir=$direction speed=$clampedSpeed)\")\n                }\n                return@withLock false\n            }\n            isJoystickActive = true\n            activeJoystickDir = direction\n            activeJoystickSpeed = clampedSpeed\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX JOYSTICK dir=$direction speed=$clampedSpeed\")\n            }\n            val res = runCatching {\n                requestRaw(MSG_JOYSTICK_TURN_START, MSG_JOYSTICK_TURN_START_RESPONSE, Bundle().apply {\n                    putInt(\"joystick_turn_direction\", direction)\n                    putInt(\"joystick_turn_speed\", clampedSpeed)\n                }, 2500)\n            }.getOrNull()\n            // Only send STOP if an explicit stop was requested while startJoystick was in flight;\n            // never stop the servo when superseded by a newer startJoystick (keep-alive or direction change).\n            if (joystickStopEpoch.get() != stopEpochAtEntry) {\n                isJoystickActive = false\n                activeJoystickDir = Int.MIN_VALUE\n                activeJoystickSpeed = Int.MIN_VALUE\n                runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }\n                lastJoystickStopAtMs = System.currentTimeMillis()\n                return@withLock false\n            }\n            val err = res?.getString(\"error_message\")\n            val explicitOk = when {\n                res == null -> false\n                res.containsKey(\"joystick_turn_start_result\") -> res.getBoolean(\"joystick_turn_start_result\", false)\n                res.containsKey(\"result\") -> res.getBoolean(\"result\", false)\n                else -> err.isNullOrEmpty()\n            }\n            if (!err.isNullOrEmpty()) {\n                isJoystickActive = false\n                activeJoystickDir = Int.MIN_VALUE\n                activeJoystickSpeed = Int.MIN_VALUE\n                emitJsonEvent(\"ft_error\") {\n                    put(\"what\", MSG_JOYSTICK_TURN_START)\n                    put(\"message\", err)\n                }\n                return@withLock false\n            }\n            if (res != null && !explicitOk) {\n                isJoystickActive = false\n                activeJoystickDir = Int.MIN_VALUE\n                activeJoystickSpeed = Int.MIN_VALUE\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC RX JOYSTICK_START rejected (dir=$direction speed=$clampedSpeed) ${summarizeBundle(res)}\")\n                }\n                return@withLock false\n            }\n            if (res != null && !res.isEmpty) {\n                emitJsonEvent(\"ft_log\") {\n                    put(\"message\", \"IPC RX JOYSTICK_START ${summarizeBundle(res)}\")\n                }\n            }\n            res != null\n        }\n    }\n\n    suspend fun stopJoystick() {\n        joystickStartEpoch.incrementAndGet()\n        joystickStopEpoch.incrementAndGet()\n        val wasRotating = isRotating\n        val wasSearching = isSearching\n        isJoystickActive = false\n        activeJoystickDir = Int.MIN_VALUE\n        activeJoystickSpeed = Int.MIN_VALUE\n        isRotating = false\n        isSearching = false\n        if (!isConnected) return\n        // Never block on joystickMutex or opMutex so release-stop always fires immediately\n        runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }\n        lastJoystickStopAtMs = System.currentTimeMillis()\n        if (wasRotating) {\n            runCatching { requestRaw(MSG_ROTATE_TO_STOP, MSG_ROTATE_TO_STOP_RESPONSE, null, 700) }\n        }\n        if (wasSearching) {\n            runCatching { requestRaw(MSG_SEARCH_STOP, MSG_SEARCH_STOP_RESPONSE, null, 700) }\n        }\n    }\n\n    suspend fun setLockMode(lockMode: Int): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX SET_LOCK_MODE lockMode=$lockMode (cached=$cachedTargetLockMode)\")\n            }\n            val res = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                putInt(\"target_lock_mode\", lockMode)\n            }, 5000) ?: throw IllegalStateException(\"FTConnect 追尾モード変更タイムアウト\")\n            val ok = res.getBoolean(\"working_mode_change_result\", false)\n            val err = res.getString(\"error_message\")\n            if (ok) {\n                cachedTargetLockMode = lockMode\n            } else if (!err.isNullOrEmpty()) {\n                throw IllegalStateException(err)\n            } else {\n                throw IllegalStateException(\"FTConnect 追尾モード変更が拒否されました (lockMode=$lockMode)\")\n            }\n            return@withLock JSONObject().apply {\n                put(\"ok\", ok)\n                put(\"targetLockMode\", lockMode)\n            }\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setTargetAndLaser(\n        targetType: Int,\n        activeTargetId: Int,\n        useLaser: Boolean,\n        guideLight: Boolean,\n        targetLockMode: Int? = null\n    ): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            val resolvedTargetId = if (activeTargetId > 0) activeTargetId else cachedActiveTargetId\n            var appliedTargetId = resolvedTargetId\n            var effectiveLockMode = if (targetType == 1) 0 else (targetLockMode ?: cachedTargetLockMode)\n            if (targetType == 1 && (cachedTargetLockMode != 0 || cachedTargetType != 1)) {\n                val lockRes = runCatching {\n                    requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                        putInt(\"target_lock_mode\", 0)\n                    }, 3500)\n                }.getOrNull()\n                if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                    cachedTargetLockMode = 0\n                }\n                effectiveLockMode = 0\n                kotlinx.coroutines.delay(120)\n            }\n\n            emitJsonEvent(\"ft_log\") {\n                put(\n                    \"message\",\n                    \"IPC TX SET_SETTING_PARAM targetType=$targetType targetId=$resolvedTargetId useLaser=$useLaser guideLight=$guideLight lockMode=$effectiveLockMode\"\n                )\n            }\n\n            suspend fun sendSettingParam(tType: Int, lMode: Int, tId: Int = resolvedTargetId): Bundle? {\n                return requestRaw(MSG_SET_SETTING_PARAM, MSG_SET_SETTING_PARAM_RESPONSE, Bundle().apply {\n                    putInt(\"target_type\", tType)\n                    putInt(\"active_target_id\", tId)\n                    putBoolean(\"use_laser\", useLaser)\n                    putBoolean(\"guide_light\", guideLight)\n                    putInt(\"target_lock_mode\", lMode)\n                }, 5000)\n            }\n\n            var appliedTargetType = targetType\n            var res = sendSettingParam(targetType, effectiveLockMode, resolvedTargetId)\n                ?: throw IllegalStateException(\"FTConnect ターゲット/レーザー設定タイムアウト\")\n            var ok = res.getBoolean(\"set_parameter_result\", false)\n            var err = res.getString(\"error_message\")\n\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC RX SET_SETTING_PARAM ok=$ok targetType=$targetType ${summarizeBundle(res)}\")\n            }\n\n            // DR (non-prism) fallback: retry with active_target_id = 0 when a prism target id is rejected\n            if (!ok && targetType == 1 && resolvedTargetId != 0) {\n                val drRetryRes = sendSettingParam(1, 0, 0)\n                if (drRetryRes != null) {\n                    emitJsonEvent(\"ft_log\") {\n                        put(\"message\", \"IPC RX SET_SETTING_PARAM(DR targetId=0) ${summarizeBundle(drRetryRes)}\")\n                    }\n                    if (drRetryRes.getBoolean(\"set_parameter_result\", false)) {\n                        appliedTargetType = 1\n                        appliedTargetId = 0\n                        effectiveLockMode = 0\n                        ok = true\n                        err = null\n                    } else {\n                        err = drRetryRes.getString(\"error_message\") ?: err\n                    }\n                }\n            }\n\n            // Reflective sheet fallback: try manual lock (0) or standard targetType=0 if rejected\n            if (!ok && targetType == 2) {\n                if (effectiveLockMode != 0) {\n                    val lockRes = runCatching {\n                        requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {\n                            putInt(\"target_lock_mode\", 0)\n                        }, 3000)\n                    }.getOrNull()\n                    if (lockRes?.getBoolean(\"working_mode_change_result\", false) == true) {\n                        effectiveLockMode = 0\n                        cachedTargetLockMode = 0\n                    }\n                    res = sendSettingParam(2, effectiveLockMode, resolvedTargetId) ?: res\n                    ok = res.getBoolean(\"set_parameter_result\", false)\n                    err = res.getString(\"error_message\")\n                }\n                if (!ok) {\n                    val fallbackRes = sendSettingParam(0, effectiveLockMode, resolvedTargetId)\n                    if (fallbackRes?.getBoolean(\"set_parameter_result\", false) == true) {\n                        appliedTargetType = 0\n                        ok = true\n                        err = null\n                    }\n                }\n            }\n\n            if (ok) {\n                cachedTargetType = appliedTargetType\n                cachedActiveTargetId = appliedTargetId\n                cachedUseLaser = useLaser\n                cachedGuideLight = guideLight\n                cachedTargetLockMode = effectiveLockMode\n                lastTargetSwitchAtMs = System.currentTimeMillis()\n            } else {\n                throw IllegalStateException(\n                    if (!err.isNullOrEmpty()) err else \"FTConnect ターゲット/レーザー設定が拒否されました\"\n                )\n            }\n            return@withLock JSONObject().apply {\n                put(\"ok\", ok)\n                put(\"targetType\", appliedTargetType)\n                put(\"activeTargetId\", appliedTargetId)\n                put(\"useLaser\", useLaser)\n                put(\"guideLight\", guideLight)\n                put(\"targetLockMode\", cachedTargetLockMode)\n            }\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setGuideLight(enabled: Boolean): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            emitJsonEvent(\"ft_log\") {\n                put(\"message\", \"IPC TX SET_GUIDELIGHT enabled=$enabled\")\n            }\n            val res = runCatching {\n                requestRaw(MSG_SET_GUIDELIGHT, MSG_SET_GUIDELIGHT_RESPONSE, Bundle().apply {\n                    putBoolean(\"guide_light\", enabled)\n                }, 4000)\n            }.getOrNull()\n            val directOk = res?.getBoolean(\"guide_light_result\", false) ?: false\n            val directErr = res?.getString(\"error_message\")\n\n            if (directOk) {\n                cachedGuideLight = enabled\n                return@withLock JSONObject().apply {\n                    put(\"ok\", true)\n                    put(\"guideLight\", enabled)\n                    put(\"method\", \"MSG_SET_GUIDELIGHT\")\n                }\n            }\n\n            // Fallback: Some Trimble S5 / FTConnect builds apply guide_light via MSG_SET_SETTING_PARAM (10210)\n            emitJsonEvent(\"ft_log\") {\n                put(\n                    \"message\",\n                    \"IPC SET_GUIDELIGHT(10260) 未成功 (ok=$directOk err=${directErr ?: \"timeout\"}) -> SET_SETTING_PARAM(10210) へフォールバック\"\n                )\n            }\n            val safeLockMode = if (cachedTargetType == 1) 0 else cachedTargetLockMode\n            val paramRes = requestRaw(MSG_SET_SETTING_PARAM, MSG_SET_SETTING_PARAM_RESPONSE, Bundle().apply {\n                putInt(\"target_type\", cachedTargetType)\n                putInt(\"active_target_id\", cachedActiveTargetId)\n                putBoolean(\"use_laser\", cachedUseLaser)\n                putBoolean(\"guide_light\", enabled)\n                putInt(\"target_lock_mode\", safeLockMode)\n            }, 4500)\n            val paramOk = paramRes?.getBoolean(\"set_parameter_result\", false) ?: false\n            val paramErr = paramRes?.getString(\"error_message\")\n            if (paramOk) {\n                cachedGuideLight = enabled\n                return@withLock JSONObject().apply {\n                    put(\"ok\", true)\n                    put(\"guideLight\", enabled)\n                    put(\"method\", \"MSG_SET_SETTING_PARAM\")\n                }\n            }\n\n            val errMsg = paramErr?.takeIf { it.isNotEmpty() }\n                ?: directErr?.takeIf { it.isNotEmpty() }\n                ?: \"FTConnect ガイドライト設定が応答しませんでした (10260/10210)\"\n            throw IllegalStateException(errMsg)\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setStatusLight(enabled: Boolean): JSONObject = opMutex.withLock {\n        ensureConnected()\n        stopActiveJoystickLocked()\n        pauseMonitoringLocked()\n        try {\n            val res = requestRaw(MSG_SET_STATUS_LIGHT, MSG_SET_STATUS_LIGHT_RESPONSE, Bundle().apply {\n                putBoolean(\"status_light\", enabled)\n            }, 4500) ?: throw IllegalStateException(\"FTConnect ステータスライト応答タイムアウト\")\n            val ok = res.getBoolean(\"status_light_result\", false)\n            val err = res.getString(\"error_message\")\n            if (!ok) {\n                throw IllegalStateException(\n                    if (!err.isNullOrEmpty()) err else \"FTConnect ステータスライト設定が拒否されました\"\n                )\n            }\n            return@withLock JSONObject().apply {\n                put(\"ok\", true)\n                put(\"statusLight\", enabled)\n            }\n        } finally {\n            resumeMonitoringLocked()\n        }\n    }\n\n    suspend fun setZeroHorizonAngle(angleRad: Double) {\n        ensureConnected()\n        sendFireAndForget(MSG_SET_ZERO_HORIZON_ANGLE, Bundle().apply {\n            putDouble(\"zero_horizon_Angle\", angleRad)\n        })\n    }\n\n    suspend fun close() {\n        val wasConnected = isConnected\n        isConnected = false\n        wantMonitoring = false\n        isMonitoringActive = false\n        loggedFirstMonitoringBundle = false\n        isTrackingSessionActive = false\n        isTrackingRpcStarted = false\n        joystickStartEpoch.incrementAndGet()\n        joystickStopEpoch.incrementAndGet()\n        isJoystickActive = false\n        activeJoystickDir = Int.MIN_VALUE\n        activeJoystickSpeed = Int.MIN_VALUE\n        isRotating = false\n        isSearching = false\n        isObserving = false\n        observeEpoch.incrementAndGet()\n        if (serviceBound && serviceMessenger != null) {\n            if (wasConnected) {\n                runCatching { requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 1000) }\n                runCatching { requestRaw(MSG_DISCONNECT_TRIMBLE_TS, MSG_DISCONNECT_TRIMBLE_TS_RESPONSE, null, 1500) }\n            }\n            runCatching { context.unbindService(serviceConnection) }\n        }\n        serviceBound = false\n        serviceMessenger = null\n        pendingResponses.values.forEach { it.cancel() }\n        pendingResponses.clear()\n        requestToResponseMap.clear()\n        connectionLabel = \"FTConnect未接続\"\n    }\n}\n"
 	},
 	{
 		id: "protocol",
@@ -50481,7 +50551,7 @@ var ANDROID_FILES = [
 		label: "MainActivity.kt",
 		path: "app/src/main/java/com/fieldsurvey/s5/MainActivity.kt",
 		filename: "MainActivity.kt",
-		content: "package com.fieldsurvey.s5\n\nimport android.Manifest\nimport android.annotation.SuppressLint\nimport android.app.Activity\nimport android.app.ActivityManager\nimport android.content.Context\nimport android.content.Intent\nimport android.content.pm.PackageManager\nimport android.net.Uri\nimport android.os.Build\nimport android.os.Bundle\nimport android.os.VibrationEffect\nimport android.os.Vibrator\nimport android.os.VibratorManager\nimport android.provider.MediaStore\nimport android.provider.Settings\nimport android.speech.tts.TextToSpeech\nimport android.util.Base64\nimport android.view.KeyEvent\nimport android.view.ViewGroup\nimport android.view.WindowManager\nimport android.webkit.GeolocationPermissions\nimport android.webkit.JavascriptInterface\nimport android.webkit.PermissionRequest\nimport android.webkit.ValueCallback\nimport android.webkit.WebChromeClient\nimport android.webkit.WebResourceRequest\nimport android.webkit.WebResourceResponse\nimport android.webkit.WebSettings\nimport android.webkit.WebView\nimport android.webkit.WebViewClient\nimport androidx.activity.ComponentActivity\nimport androidx.activity.OnBackPressedCallback\nimport androidx.activity.result.contract.ActivityResultContracts\nimport androidx.core.content.ContextCompat\nimport androidx.core.content.FileProvider\nimport androidx.core.view.WindowInsetsCompat\nimport androidx.core.view.WindowInsetsControllerCompat\nimport androidx.lifecycle.lifecycleScope\nimport androidx.webkit.WebViewAssetLoader\nimport android.bluetooth.BluetoothDevice\nimport com.fieldsurvey.s5.transport.BleS5Transport\nimport com.fieldsurvey.s5.transport.BluetoothDeviceInfo\nimport com.fieldsurvey.s5.transport.BluetoothSppTransport\nimport com.fieldsurvey.s5.transport.FtConnectTransport\nimport com.fieldsurvey.s5.transport.S5Transport\nimport kotlinx.coroutines.CancellationException\nimport kotlinx.coroutines.Job\nimport kotlinx.coroutines.channels.Channel\nimport kotlinx.coroutines.delay\nimport kotlinx.coroutines.isActive\nimport kotlinx.coroutines.launch\nimport org.json.JSONArray\nimport org.json.JSONObject\nimport java.io.File\nimport java.io.InputStream\nimport java.util.Locale\n\nclass MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {\n\n    private lateinit var btTransport: BluetoothSppTransport\n    private lateinit var bleTransport: BleS5Transport\n    private lateinit var ftConnectTransport: FtConnectTransport\n    private var activeTransport: S5Transport? = null\n    private var connectJob: Job? = null\n    private var rxCollectorJob: Job? = null\n    private var lostCollectorJob: Job? = null\n    private var txWorkerJob: Job? = null\n    private var nativeKeepaliveJob: Job? = null\n    private var txChannel: Channel<ByteArray>? = null\n    @Volatile\n    private var lastTxAtMs: Long = 0L\n    private var ftEventCollectorJob: Job? = null\n    private var ftJoystickJob: Job? = null\n    @Volatile\n    private var ftJoystickDir: Int = Int.MIN_VALUE\n    @Volatile\n    private var ftJoystickSpeed: Int = Int.MIN_VALUE\n\n    private var tts: TextToSpeech? = null\n    @Volatile\n    private var ttsReady: Boolean = false\n    private var pendingTtsText: String? = null\n    private var pendingTtsGender: String = \"female\"\n    private var pendingTtsVolume: Float = 1.0f\n\n    private lateinit var webView: WebView\n    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null\n    private var pendingCameraUri: Uri? = null\n    private var pendingSaveContent: String? = null\n    private var pendingSaveFilename: String? = null\n    @Volatile\n    private var remoteShutterInterceptEnabled: Boolean = true\n    @Volatile\n    private var remoteKeyCaptureActive: Boolean = false\n    @Volatile\n    private var immersiveLockEnabled: Boolean = false\n    private var lastReportedPinned: Boolean? = null\n    private var awaitingPinDialogResult: Boolean = false\n    private var pinCheckJob: Job? = null\n\n    private val requestBtPermissions = registerForActivityResult(\n        ActivityResultContracts.RequestMultiplePermissions()\n    ) { results ->\n        val allGranted = results.values.all { it }\n        evalJs(\"window.__onAndroidBtPermissionsResult && window.__onAndroidBtPermissionsResult(${if (allGranted) \"true\" else \"false\"})\")\n    }\n\n    private var pendingWebPermissionRequest: PermissionRequest? = null\n\n    private var pendingGeoOrigin: String? = null\n    private var pendingGeoCallback: GeolocationPermissions.Callback? = null\n\n    private val requestLocationPermission = registerForActivityResult(\n        ActivityResultContracts.RequestMultiplePermissions()\n    ) { results ->\n        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||\n            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true\n        val origin = pendingGeoOrigin\n        val cb = pendingGeoCallback\n        pendingGeoOrigin = null\n        pendingGeoCallback = null\n        cb?.invoke(origin, granted, false)\n    }\n\n    private val requestCameraPermission = registerForActivityResult(\n        ActivityResultContracts.RequestPermission()\n    ) { granted ->\n        val pending = pendingWebPermissionRequest\n        pendingWebPermissionRequest = null\n        if (pending != null) {\n            if (granted) {\n                pending.grant(pending.resources)\n            } else {\n                pending.deny()\n            }\n        }\n    }\n\n    private val fileChooserLauncher = registerForActivityResult(\n        ActivityResultContracts.StartActivityForResult()\n    ) { result ->\n        val cb = fileChooserCallback\n        fileChooserCallback = null\n        if (cb == null) return@registerForActivityResult\n\n        if (result.resultCode != Activity.RESULT_OK) {\n            cb.onReceiveValue(null)\n            return@registerForActivityResult\n        }\n\n        val data = result.data\n        val uris: Array<Uri>? = when {\n            data?.clipData != null -> {\n                val clip = data.clipData!!\n                Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }\n            }\n            data?.data != null -> arrayOf(data.data!!)\n            pendingCameraUri != null -> arrayOf(pendingCameraUri!!)\n            else -> null\n        }\n        pendingCameraUri = null\n        cb.onReceiveValue(uris)\n    }\n\n    private val createDocumentLauncher = registerForActivityResult(\n        ActivityResultContracts.CreateDocument(\"*/*\")\n    ) { uri ->\n        val content = pendingSaveContent\n        val filename = pendingSaveFilename ?: \"export.txt\"\n        pendingSaveContent = null\n        pendingSaveFilename = null\n        if (uri != null && content != null) {\n            val writeOk = runCatching {\n                val stream = contentResolver.openOutputStream(uri, \"wt\")\n                    ?: contentResolver.openOutputStream(uri)\n                    ?: throw IllegalStateException(\"Cannot open output stream\")\n                stream.use { out ->\n                    out.write(content.toByteArray(Charsets.UTF_8))\n                    out.flush()\n                }\n            }.isSuccess\n            if (!writeOk) {\n                shareTextFileInternal(filename, content)\n            }\n        } else if (uri != null && content == null) {\n            evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error('ファイル保存データが見つかりません。再度出力してください')\")\n        }\n    }\n\n    @SuppressLint(\"SetJavaScriptEnabled\")\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        if (savedInstanceState != null) {\n            pendingSaveContent = savedInstanceState.getString(\"pendingSaveContent\")\n            pendingSaveFilename = savedInstanceState.getString(\"pendingSaveFilename\")\n        }\n\n        tts = TextToSpeech(this, this)\n        btTransport = BluetoothSppTransport(applicationContext, lifecycleScope)\n        bleTransport = BleS5Transport(applicationContext, lifecycleScope)\n        ftConnectTransport = FtConnectTransport(applicationContext, lifecycleScope)\n        ftEventCollectorJob = lifecycleScope.launch {\n            ftConnectTransport.events.collect { json ->\n                evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($json)\")\n            }\n        }\n\n        val assetLoader = WebViewAssetLoader.Builder()\n            .setDomain(\"appassets.androidplatform.net\")\n            .addPathHandler(\"/\") { path ->\n                serveWebAsset(path)\n            }\n            .build()\n\n        webView = WebView(this).apply {\n            layoutParams = ViewGroup.LayoutParams(\n                ViewGroup.LayoutParams.MATCH_PARENT,\n                ViewGroup.LayoutParams.MATCH_PARENT\n            )\n            settings.apply {\n                javaScriptEnabled = true\n                domStorageEnabled = true\n                databaseEnabled = true\n                setGeolocationEnabled(true)\n                mediaPlaybackRequiresUserGesture = false\n                allowFileAccess = false\n                allowContentAccess = true\n                useWideViewPort = true\n                loadWithOverviewMode = true\n                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE\n            }\n\n            addJavascriptInterface(AndroidS5Bridge(), \"AndroidS5Bridge\")\n\n            webViewClient = object : WebViewClient() {\n                override fun shouldInterceptRequest(\n                    view: WebView?,\n                    request: WebResourceRequest?\n                ): WebResourceResponse? {\n                    val url = request?.url ?: return null\n                    if (url.host == \"appassets.androidplatform.net\") {\n                        return assetLoader.shouldInterceptRequest(url)\n                    }\n                    return super.shouldInterceptRequest(view, request)\n                }\n\n                override fun onPageFinished(view: WebView?, url: String?) {\n                    super.onPageFinished(view, url)\n                    notifyScreenPinState(force = true)\n                }\n            }\n\n            webChromeClient = object : WebChromeClient() {\n                override fun onGeolocationPermissionsShowPrompt(\n                    origin: String?,\n                    callback: GeolocationPermissions.Callback?\n                ) {\n                    if (callback == null) return\n                    val fineGranted = ContextCompat.checkSelfPermission(\n                        this@MainActivity,\n                        Manifest.permission.ACCESS_FINE_LOCATION\n                    ) == PackageManager.PERMISSION_GRANTED\n                    val coarseGranted = ContextCompat.checkSelfPermission(\n                        this@MainActivity,\n                        Manifest.permission.ACCESS_COARSE_LOCATION\n                    ) == PackageManager.PERMISSION_GRANTED\n                    if (fineGranted || coarseGranted) {\n                        callback.invoke(origin, true, false)\n                    } else {\n                        pendingGeoCallback?.invoke(pendingGeoOrigin, false, false)\n                        pendingGeoOrigin = origin\n                        pendingGeoCallback = callback\n                        requestLocationPermission.launch(\n                            arrayOf(\n                                Manifest.permission.ACCESS_FINE_LOCATION,\n                                Manifest.permission.ACCESS_COARSE_LOCATION\n                            )\n                        )\n                    }\n                }\n\n                override fun onPermissionRequest(request: PermissionRequest?) {\n                    if (request == null) return\n                    val needsCamera = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)\n                    if (needsCamera && ContextCompat.checkSelfPermission(\n                            this@MainActivity,\n                            Manifest.permission.CAMERA\n                        ) != PackageManager.PERMISSION_GRANTED\n                    ) {\n                        pendingWebPermissionRequest = request\n                        requestCameraPermission.launch(Manifest.permission.CAMERA)\n                    } else {\n                        request.grant(request.resources)\n                    }\n                }\n\n                override fun onShowFileChooser(\n                    webView: WebView?,\n                    filePathCallback: ValueCallback<Array<Uri>>?,\n                    fileChooserParams: FileChooserParams?\n                ): Boolean {\n                    fileChooserCallback?.onReceiveValue(null)\n                    fileChooserCallback = filePathCallback\n\n                    val acceptTypes = fileChooserParams?.acceptTypes.orEmpty()\n                    val wantsImage = acceptTypes.any { it.contains(\"image\") }\n                    val wantsCamera = fileChooserParams?.isCaptureEnabled == true || wantsImage\n\n                    if (wantsCamera && ContextCompat.checkSelfPermission(\n                            this@MainActivity,\n                            Manifest.permission.CAMERA\n                        ) != PackageManager.PERMISSION_GRANTED\n                    ) {\n                        requestCameraPermission.launch(Manifest.permission.CAMERA)\n                    }\n\n                    val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {\n                        addCategory(Intent.CATEGORY_OPENABLE)\n                        type = if (wantsImage) \"image/*\" else \"*/*\"\n                    }\n\n                    var captureIntent: Intent? = null\n                    if (wantsCamera) {\n                        runCatching {\n                            val photoFile = File(cacheDir, \"site_photo_${System.currentTimeMillis()}.jpg\")\n                            val uri = FileProvider.getUriForFile(\n                                this@MainActivity,\n                                \"${packageName}.fileprovider\",\n                                photoFile\n                            )\n                            pendingCameraUri = uri\n                            captureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {\n                                putExtra(MediaStore.EXTRA_OUTPUT, uri)\n                                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)\n                            }\n                        }\n                    }\n\n                    val chooser = Intent(Intent.ACTION_CHOOSER).apply {\n                        putExtra(Intent.EXTRA_INTENT, contentIntent)\n                        captureIntent?.let { cap ->\n                            putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cap))\n                        }\n                    }\n                    runCatching {\n                        fileChooserLauncher.launch(chooser)\n                    }.onFailure {\n                        fileChooserCallback?.onReceiveValue(null)\n                        fileChooserCallback = null\n                    }\n                    return true\n                }\n            }\n        }\n\n        setContentView(webView)\n\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n            override fun handleOnBackPressed() {\n                if (webView.canGoBack()) {\n                    webView.goBack()\n                } else if (isScreenPinnedInternal()) {\n                    evalJs(\"window.__onAndroidScreenPinBackBlocked && window.__onAndroidScreenPinBackBlocked()\")\n                } else {\n                    isEnabled = false\n                    onBackPressedDispatcher.onBackPressed()\n                }\n            }\n        })\n\n        // Request BT permissions cleanly on startup if missing\n        ensureBluetoothPermissions(silentIfGranted = true)\n\n        webView.loadUrl(\"https://appassets.androidplatform.net/index.html\")\n    }\n\n    override fun dispatchKeyEvent(event: KeyEvent): Boolean {\n        val mappedKey = when (event.keyCode) {\n            KeyEvent.KEYCODE_VOLUME_UP -> \"AudioVolumeUp\"\n            KeyEvent.KEYCODE_VOLUME_DOWN -> \"AudioVolumeDown\"\n            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> \"MediaTrackPrevious\"\n            KeyEvent.KEYCODE_MEDIA_NEXT -> \"MediaTrackNext\"\n            KeyEvent.KEYCODE_MEDIA_STOP -> \"MediaStop\"\n            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,\n            KeyEvent.KEYCODE_MEDIA_PLAY,\n            KeyEvent.KEYCODE_MEDIA_PAUSE,\n            KeyEvent.KEYCODE_HEADSETHOOK -> \"MediaPlayPause\"\n            KeyEvent.KEYCODE_CAMERA -> \"Camera\"\n            else -> null\n        }\n\n        if (mappedKey != null && (remoteShutterInterceptEnabled || remoteKeyCaptureActive)) {\n            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {\n                val keyQuoted = JSONObject.quote(mappedKey)\n                evalJs(\n                    \"window.dispatchEvent(new KeyboardEvent('keydown', { key: $keyQuoted, bubbles: true, cancelable: true }))\"\n                )\n            }\n            return true\n        }\n        return super.dispatchKeyEvent(event)\n    }\n\n    private fun serveWebAsset(rawPath: String): WebResourceResponse? {\n        val clean = rawPath.trimStart('/').ifEmpty { \"index.html\" }\n        val assetPath = \"web/$clean\"\n        val stream: InputStream = runCatching { assets.open(assetPath) }.getOrNull()\n            ?: runCatching { assets.open(\"web/index.html\") }.getOrNull()\n            ?: return null\n\n        val mime = when {\n            clean.endsWith(\".html\", ignoreCase = true) -> \"text/html\"\n            clean.endsWith(\".js\", ignoreCase = true) || clean.endsWith(\".mjs\", ignoreCase = true) -> \"application/javascript\"\n            clean.endsWith(\".css\", ignoreCase = true) -> \"text/css\"\n            clean.endsWith(\".json\", ignoreCase = true) || clean.endsWith(\".webmanifest\", ignoreCase = true) -> \"application/json\"\n            clean.endsWith(\".svg\", ignoreCase = true) -> \"image/svg+xml\"\n            clean.endsWith(\".png\", ignoreCase = true) -> \"image/png\"\n            clean.endsWith(\".jpg\", ignoreCase = true) || clean.endsWith(\".jpeg\", ignoreCase = true) -> \"image/jpeg\"\n            clean.endsWith(\".woff2\", ignoreCase = true) -> \"font/woff2\"\n            clean.endsWith(\".woff\", ignoreCase = true) -> \"font/woff\"\n            clean.endsWith(\".ico\", ignoreCase = true) -> \"image/x-icon\"\n            else -> \"text/plain\"\n        }\n        return WebResourceResponse(mime, \"UTF-8\", stream)\n    }\n\n    private fun evalJs(script: String) {\n        runOnUiThread {\n            if (::webView.isInitialized) {\n                webView.evaluateJavascript(script, null)\n            }\n        }\n    }\n\n    private fun isScreenPinnedInternal(): Boolean {\n        return runCatching {\n            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager\n            am != null && am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE\n        }.getOrDefault(false)\n    }\n\n    private fun applyImmersiveAndKeepScreenOn(enable: Boolean) {\n        runOnUiThread {\n            runCatching {\n                if (enable) {\n                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                } else {\n                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                }\n                val controller = WindowInsetsControllerCompat(window, window.decorView)\n                controller.systemBarsBehavior =\n                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE\n                if (enable) {\n                    controller.hide(WindowInsetsCompat.Type.systemBars())\n                } else {\n                    controller.show(WindowInsetsCompat.Type.systemBars())\n                }\n            }\n        }\n    }\n\n    private fun notifyScreenPinState(force: Boolean = false) {\n        val pinned = isScreenPinnedInternal()\n        if (!pinned && immersiveLockEnabled && !awaitingPinDialogResult) {\n            immersiveLockEnabled = false\n            applyImmersiveAndKeepScreenOn(false)\n        } else if (pinned && immersiveLockEnabled) {\n            applyImmersiveAndKeepScreenOn(true)\n        }\n        if (force || lastReportedPinned != pinned) {\n            lastReportedPinned = pinned\n            evalJs(\"window.__onAndroidScreenPinChanged && window.__onAndroidScreenPinChanged(${if (pinned) \"true\" else \"false\"})\")\n        }\n    }\n\n    override fun onResume() {\n        super.onResume()\n        notifyScreenPinState()\n    }\n\n    override fun onWindowFocusChanged(hasFocus: Boolean) {\n        super.onWindowFocusChanged(hasFocus)\n        if (hasFocus) {\n            if (awaitingPinDialogResult) {\n                awaitingPinDialogResult = false\n                pinCheckJob?.cancel()\n                val pinned = isScreenPinnedInternal()\n                if (!pinned && immersiveLockEnabled) {\n                    immersiveLockEnabled = false\n                    applyImmersiveAndKeepScreenOn(false)\n                }\n                notifyScreenPinState(force = true)\n                evalJs(\"window.__onAndroidScreenPinAttemptResult && window.__onAndroidScreenPinAttemptResult(${if (pinned) \"true\" else \"false\"})\")\n            } else {\n                notifyScreenPinState()\n            }\n        }\n    }\n\n    private fun attachTransport(transport: S5Transport, mode: String) {\n        rxCollectorJob?.cancel()\n        lostCollectorJob?.cancel()\n        txWorkerJob?.cancel()\n        nativeKeepaliveJob?.cancel()\n        txChannel?.close()\n        activeTransport = transport\n        lastTxAtMs = System.currentTimeMillis()\n        runOnUiThread {\n            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n        }\n\n        val ch = Channel<ByteArray>(Channel.UNLIMITED)\n        txChannel = ch\n        txWorkerJob = lifecycleScope.launch {\n            for (payload in ch) {\n                if (activeTransport !== transport || !transport.isConnected) continue\n                val res = runCatching {\n                    transport.write(payload)\n                    lastTxAtMs = System.currentTimeMillis()\n                }\n                res.onFailure { err ->\n                    val errMsg = err.message ?: \"送信エラー\"\n                    if (!transport.isConnected) {\n                        val msg = JSONObject.quote(\"送信エラー: $errMsg\")\n                        evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                    }\n                }\n            }\n        }\n        nativeKeepaliveJob = lifecycleScope.launch {\n            val slipKeepalive = byteArrayOf(0xFF.toByte(), 0xC0.toByte())\n            while (isActive && activeTransport === transport && transport.isConnected) {\n                delay(2500L)\n                if (activeTransport !== transport || !transport.isConnected) break\n                val idleMs = System.currentTimeMillis() - lastTxAtMs\n                if (idleMs >= 2300L) {\n                    ch.trySend(slipKeepalive)\n                }\n            }\n        }\n\n        rxCollectorJob = lifecycleScope.launch {\n            transport.incomingBytes.collect { bytes ->\n                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)\n                evalJs(\"window.__onAndroidS5Bytes && window.__onAndroidS5Bytes('$b64')\")\n            }\n        }\n        lostCollectorJob = lifecycleScope.launch {\n            transport.connectionLost.collect { reason ->\n                val escaped = JSONObject.quote(reason)\n                evalJs(\"window.__onAndroidS5Disconnected && window.__onAndroidS5Disconnected($escaped)\")\n            }\n        }\n\n        val labelQuoted = JSONObject.quote(transport.connectionLabel)\n        evalJs(\"window.__onAndroidS5Connected && window.__onAndroidS5Connected('$mode', $labelQuoted)\")\n    }\n\n    private fun ensureBluetoothPermissions(silentIfGranted: Boolean) {\n        val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {\n            listOf(\n                Manifest.permission.BLUETOOTH_CONNECT,\n                Manifest.permission.BLUETOOTH_SCAN\n            )\n        } else {\n            listOf(Manifest.permission.ACCESS_FINE_LOCATION)\n        }.filter {\n            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED\n        }\n\n        if (needed.isNotEmpty()) {\n            requestBtPermissions.launch(needed.toTypedArray())\n        } else if (!silentIfGranted) {\n            evalJs(\"window.__onAndroidBtPermissionsResult && window.__onAndroidBtPermissionsResult(true)\")\n        }\n    }\n\n    private fun deviceToJson(d: BluetoothDeviceInfo): JSONObject {\n        return JSONObject().apply {\n            put(\"name\", d.name)\n            put(\"address\", d.address)\n            put(\"deviceType\", d.deviceType)\n            put(\"bonded\", d.bonded)\n            if (d.rssi != null) put(\"rssi\", d.rssi)\n        }\n    }\n\n    inner class AndroidS5Bridge {\n        @JavascriptInterface\n        fun isAndroidNative(): Boolean = true\n\n        @JavascriptInterface\n        fun getBluetoothStatusJson(): String {\n            val arr = JSONArray()\n            btTransport.getBondedDevices().forEach { arr.put(deviceToJson(it)) }\n            return JSONObject().apply {\n                put(\"supported\", btTransport.isBluetoothSupported())\n                put(\"enabled\", btTransport.isBluetoothEnabled())\n                put(\"hasPermission\", btTransport.hasRequiredPermissions())\n                put(\"devices\", arr)\n            }.toString()\n        }\n\n        @JavascriptInterface\n        fun requestBluetoothPermissions() {\n            runOnUiThread {\n                ensureBluetoothPermissions(silentIfGranted = false)\n            }\n        }\n\n        @JavascriptInterface\n        fun openBluetoothSettings() {\n            runOnUiThread {\n                runCatching {\n                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun startBluetoothScan() {\n            runOnUiThread {\n                if (!btTransport.hasRequiredPermissions()) {\n                    ensureBluetoothPermissions(silentIfGranted = false)\n                    evalJs(\"window.__onAndroidBtScanFinished && window.__onAndroidBtScanFinished()\")\n                    return@runOnUiThread\n                }\n                btTransport.startDiscovery(\n                    onDeviceFound = { info ->\n                        val json = deviceToJson(info).toString()\n                        evalJs(\"window.__onAndroidBtDeviceFound && window.__onAndroidBtDeviceFound($json)\")\n                    },\n                    onFinished = {\n                        evalJs(\"window.__onAndroidBtScanFinished && window.__onAndroidBtScanFinished()\")\n                    }\n                )\n            }\n        }\n\n        @JavascriptInterface\n        fun stopBluetoothScan() {\n            runOnUiThread {\n                btTransport.stopDiscovery()\n            }\n        }\n\n        @JavascriptInterface\n        fun connectBluetooth(address: String) {\n            connectJob?.cancel()\n            connectJob = lifecycleScope.launch {\n                try {\n                    rxCollectorJob?.cancel()\n                    lostCollectorJob?.cancel()\n                    activeTransport = null\n                    btTransport.stopDiscovery()\n                    runCatching { ftConnectTransport.close() }\n                    runCatching { btTransport.close() }\n                    runCatching { bleTransport.close() }\n\n                    val device = btTransport.findDeviceByAddress(address)\n                        ?: throw IllegalArgumentException(\"Bluetooth機器が見つかりません ($address)\")\n\n                    @SuppressLint(\"MissingPermission\")\n                    val devType = runCatching { device.type }.getOrDefault(BluetoothDevice.DEVICE_TYPE_UNKNOWN)\n\n                    if (devType == BluetoothDevice.DEVICE_TYPE_LE) {\n                        try {\n                            bleTransport.connect(device)\n                            attachTransport(bleTransport, \"android_bt\")\n                        } catch (bleErr: Exception) {\n                            if (bleErr is CancellationException) throw bleErr\n                            // Fallback to Classic SPP in case Android cached stale LE type\n                            try {\n                                btTransport.connect(device)\n                                attachTransport(btTransport, \"android_bt\")\n                            } catch (sppErr: Exception) {\n                                if (sppErr is CancellationException) throw sppErr\n                                throw IllegalStateException(\"${bleErr.message} / ${sppErr.message}\")\n                            }\n                        }\n                    } else {\n                        try {\n                            btTransport.connect(device)\n                            attachTransport(btTransport, \"android_bt\")\n                        } catch (sppErr: Exception) {\n                            if (sppErr is CancellationException) throw sppErr\n                            if (devType == BluetoothDevice.DEVICE_TYPE_DUAL || devType == BluetoothDevice.DEVICE_TYPE_UNKNOWN) {\n                                try {\n                                    bleTransport.connect(device)\n                                    attachTransport(bleTransport, \"android_bt\")\n                                } catch (bleErr: Exception) {\n                                    if (bleErr is CancellationException) throw bleErr\n                                    throw IllegalStateException(\"${sppErr.message} / ${bleErr.message}\")\n                                }\n                            } else {\n                                throw sppErr\n                            }\n                        }\n                    }\n                } catch (ce: CancellationException) {\n                    throw ce\n                } catch (err: Exception) {\n                    val msg = JSONObject.quote(err.message ?: \"Bluetooth接続に失敗しました\")\n                    evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun isFtConnectInstalled(): Boolean = ftConnectTransport.isInstalled()\n\n        @JavascriptInterface\n        fun openFtConnectApp(): Boolean {\n            val launchIntent = packageManager.getLaunchIntentForPackage(FtConnectTransport.FTCONNECT_PACKAGE)\n                ?: return false\n            runOnUiThread {\n                runCatching {\n                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)\n                    startActivity(launchIntent)\n                }\n            }\n            return true\n        }\n\n        @JavascriptInterface\n        fun connectFtConnectBluetooth(address: String, deviceType: Int) {\n            connectJob?.cancel()\n            connectJob = lifecycleScope.launch {\n                try {\n                    rxCollectorJob?.cancel()\n                    lostCollectorJob?.cancel()\n                    activeTransport = null\n                    btTransport.stopDiscovery()\n                    runCatching { btTransport.close() }\n                    runCatching { bleTransport.close() }\n                    runCatching { ftConnectTransport.close() }\n\n                    val label = ftConnectTransport.connectBluetooth(address, deviceType)\n                    runOnUiThread {\n                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                    }\n                    val labelQuoted = JSONObject.quote(label)\n                    evalJs(\"window.__onAndroidS5Connected && window.__onAndroidS5Connected('android_ftconnect', $labelQuoted)\")\n                } catch (ce: CancellationException) {\n                    throw ce\n                } catch (err: Exception) {\n                    val msg = JSONObject.quote(err.message ?: \"FTConnect接続に失敗しました\")\n                    evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectObserve(requestId: String, withDistance: Boolean) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.observe(withDistance)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect観測エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStartTrackingRpc(requestId: String, enableAutolock: Boolean) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.startTrackingSession(enableAutolock)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect TRK開始エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStopTrackingRpc(requestId: String) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.stopTrackingSession()\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect TRK停止エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSearch(requestId: String, hRangeDeg: Float, vRangeDeg: Float) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.search(hRangeDeg, vRangeDeg)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnectサーチエラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectTurnTo(requestId: String, haRad: Double, vaRad: Double) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.turnTo(haRad, vaRad)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect旋回エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectTurnBy(requestId: String, deltaHaRad: Double, deltaVaRad: Double) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.turnBy(deltaHaRad, deltaVaRad)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect相対旋回エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectTurnByNoUnlock(requestId: String, deltaHaRad: Double, deltaVaRad: Double) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.turnBy(deltaHaRad, deltaVaRad, allowLockFallback = false)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect相対旋回エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectJoystick(direction: Int, speed: Int) {\n            if (ftJoystickJob?.isActive == true && ftJoystickDir == direction && ftJoystickSpeed == speed) {\n                return\n            }\n            ftJoystickDir = direction\n            ftJoystickSpeed = speed\n            ftJoystickJob = lifecycleScope.launch {\n                runCatching {\n                    ftConnectTransport.startJoystick(direction, speed)\n                }.onFailure { err ->\n                    if (err is CancellationException) return@onFailure\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ジョイスティック旋回エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStop() {\n            ftJoystickDir = Int.MIN_VALUE\n            ftJoystickSpeed = Int.MIN_VALUE\n            ftJoystickJob?.cancel()\n            ftJoystickJob = null\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.stopJoystick() }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStopSearch() {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.stopSearch() }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStopObserve() {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.stopObserve() }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetLockMode(lockMode: Int) {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.setLockMode(lockMode) }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect 追尾モード設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetLockModeRpc(requestId: String, lockMode: Int) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setLockMode(lockMode)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect 追尾モード設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetTarget(targetType: Int, activeTargetId: Int, useLaser: Boolean, guideLight: Boolean) {\n            lifecycleScope.launch {\n                runCatching {\n                    ftConnectTransport.setTargetAndLaser(targetType, activeTargetId, useLaser, guideLight)\n                }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ターゲット/レーザー設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetTargetRpc(\n            requestId: String,\n            targetType: Int,\n            activeTargetId: Int,\n            useLaser: Boolean,\n            guideLight: Boolean\n        ) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setTargetAndLaser(targetType, activeTargetId, useLaser, guideLight)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect ターゲット/レーザー設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetGuideLight(enabled: Boolean) {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.setGuideLight(enabled) }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ガイドライト設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetGuideLightRpc(requestId: String, enabled: Boolean) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setGuideLight(enabled)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect ガイドライト設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetStatusLight(enabled: Boolean) {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.setStatusLight(enabled) }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ステータスライト設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetStatusLightRpc(requestId: String, enabled: Boolean) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setStatusLight(enabled)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect ステータスライト設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun setRemoteShutterIntercept(enabled: Boolean, captureActive: Boolean) {\n            remoteShutterInterceptEnabled = enabled\n            remoteKeyCaptureActive = captureActive\n        }\n\n        @JavascriptInterface\n        fun writeBase64(base64: String) {\n            val data = runCatching { Base64.decode(base64, Base64.NO_WRAP) }.getOrNull() ?: return\n            val queued = txChannel?.trySend(data)?.isSuccess == true\n            if (!queued) {\n                lifecycleScope.launch {\n                    runCatching {\n                        activeTransport?.write(data)\n                        lastTxAtMs = System.currentTimeMillis()\n                    }.onFailure { err ->\n                        val transportDead = activeTransport?.isConnected != true\n                        if (transportDead) {\n                            val msg = JSONObject.quote(\"送信エラー: ${err.message}\")\n                            evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                        }\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun disconnect() {\n            connectJob?.cancel()\n            connectJob = null\n            lifecycleScope.launch {\n                rxCollectorJob?.cancel()\n                lostCollectorJob?.cancel()\n                txWorkerJob?.cancel()\n                nativeKeepaliveJob?.cancel()\n                txChannel?.close()\n                txChannel = null\n                activeTransport = null\n                btTransport.stopDiscovery()\n                runCatching { ftConnectTransport.close() }\n                runCatching { btTransport.close() }\n                runCatching { bleTransport.close() }\n                runOnUiThread {\n                    if (!immersiveLockEnabled) {\n                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun saveTextFile(filename: String, content: String) {\n            runOnUiThread {\n                pendingSaveContent = content\n                pendingSaveFilename = filename\n                runCatching {\n                    createDocumentLauncher.launch(filename)\n                }.onFailure {\n                    pendingSaveContent = null\n                    pendingSaveFilename = null\n                    shareTextFileInternal(filename, content)\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun speakJa(text: String, gender: String) {\n            speakJaWithVolume(text, gender, 1.0f)\n        }\n\n        @JavascriptInterface\n        fun speakJaWithVolume(text: String, gender: String, volume: Float) {\n            if (text.isBlank() || volume <= 0.001f) return\n            val clampedVol = volume.coerceIn(0f, 1f)\n            runOnUiThread {\n                if (!ttsReady) {\n                    pendingTtsText = text\n                    pendingTtsGender = gender\n                    pendingTtsVolume = clampedVol\n                    return@runOnUiThread\n                }\n                speakInternal(text, gender, clampedVol)\n            }\n        }\n\n        @JavascriptInterface\n        fun stopSpeech() {\n            runOnUiThread {\n                runCatching {\n                    tts?.stop()\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun vibrateMs(durationMs: Int) {\n            vibratePattern(durationMs.coerceIn(5, 2000).toString())\n        }\n\n        @JavascriptInterface\n        fun vibratePattern(csvDurationsMs: String) {\n            val parts = csvDurationsMs.split(\",\")\n                .mapNotNull { it.trim().toLongOrNull() }\n                .filter { it >= 0L }\n            if (parts.isEmpty()) return\n            runCatching {\n                val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {\n                    val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager\n                    vm?.defaultVibrator\n                } else {\n                    @Suppress(\"DEPRECATION\")\n                    getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator\n                }\n                if (vibrator == null || !vibrator.hasVibrator()) return@runCatching\n                if (parts.size == 1) {\n                    val ms = parts[0].coerceIn(5L, 2000L)\n                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n                        vibrator.vibrate(\n                            VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)\n                        )\n                    } else {\n                        @Suppress(\"DEPRECATION\")\n                        vibrator.vibrate(ms)\n                    }\n                } else {\n                    // JS navigator.vibrate uses [vibrate, pause, vibrate, ...]; Android waveform starts with wait=0\n                    val timings = LongArray(parts.size + 1)\n                    timings[0] = 0L\n                    for (i in parts.indices) {\n                        timings[i + 1] = parts[i].coerceIn(0L, 2000L)\n                    }\n                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n                        vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))\n                    } else {\n                        @Suppress(\"DEPRECATION\")\n                        vibrator.vibrate(timings, -1)\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun shareTextFile(filename: String, content: String) {\n            runOnUiThread {\n                shareTextFileInternal(filename, content)\n            }\n        }\n\n        @JavascriptInterface\n        fun isScreenPinned(): Boolean = isScreenPinnedInternal()\n\n        @JavascriptInterface\n        fun isImmersiveModeEnabled(): Boolean = immersiveLockEnabled\n\n        @JavascriptInterface\n        fun startScreenPinning(enableImmersive: Boolean) {\n            runOnUiThread {\n                immersiveLockEnabled = enableImmersive\n                awaitingPinDialogResult = true\n                val result = runCatching {\n                    if (enableImmersive) {\n                        applyImmersiveAndKeepScreenOn(true)\n                    }\n                    startLockTask()\n                }\n                if (result.isFailure) {\n                    awaitingPinDialogResult = false\n                    immersiveLockEnabled = false\n                    applyImmersiveAndKeepScreenOn(false)\n                    val msg = JSONObject.quote(\n                        result.exceptionOrNull()?.message ?: \"画面固定を開始できませんでした\"\n                    )\n                    evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                    evalJs(\"window.__onAndroidScreenPinAttemptResult && window.__onAndroidScreenPinAttemptResult(false)\")\n                    return@runOnUiThread\n                }\n                pinCheckJob?.cancel()\n                pinCheckJob = lifecycleScope.launch {\n                    delay(1100)\n                    if (awaitingPinDialogResult && hasWindowFocus()) {\n                        awaitingPinDialogResult = false\n                        val pinned = isScreenPinnedInternal()\n                        if (!pinned && immersiveLockEnabled) {\n                            immersiveLockEnabled = false\n                            applyImmersiveAndKeepScreenOn(false)\n                        }\n                        notifyScreenPinState(force = true)\n                        evalJs(\"window.__onAndroidScreenPinAttemptResult && window.__onAndroidScreenPinAttemptResult(${if (pinned) \"true\" else \"false\"})\")\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun stopScreenPinning() {\n            runOnUiThread {\n                awaitingPinDialogResult = false\n                pinCheckJob?.cancel()\n                immersiveLockEnabled = false\n                runCatching { stopLockTask() }\n                applyImmersiveAndKeepScreenOn(false)\n                notifyScreenPinState(force = true)\n            }\n        }\n\n        @JavascriptInterface\n        fun setImmersiveMode(enabled: Boolean) {\n            runOnUiThread {\n                immersiveLockEnabled = enabled\n                applyImmersiveAndKeepScreenOn(enabled)\n            }\n        }\n\n        @JavascriptInterface\n        fun openScreenPinningSettings() {\n            runOnUiThread {\n                runCatching {\n                    startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))\n                }.onFailure {\n                    runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }\n                }\n            }\n        }\n    }\n\n    override fun onSaveInstanceState(outState: Bundle) {\n        super.onSaveInstanceState(outState)\n        if (pendingSaveContent != null) {\n            outState.putString(\"pendingSaveContent\", pendingSaveContent)\n        }\n        if (pendingSaveFilename != null) {\n            outState.putString(\"pendingSaveFilename\", pendingSaveFilename)\n        }\n    }\n\n    private fun shareTextFileInternal(filename: String, content: String) {\n        runCatching {\n            val safeName = filename.replace(Regex(\"[^a-zA-Z0-9._\\\\-\\\\u3000-\\\\u9FFF]\"), \"_\")\n            val outFile = File(cacheDir, safeName)\n            outFile.writeText(content, Charsets.UTF_8)\n            val uri = FileProvider.getUriForFile(\n                this@MainActivity,\n                \"${packageName}.fileprovider\",\n                outFile\n            )\n            val shareIntent = Intent(Intent.ACTION_SEND).apply {\n                type = \"text/plain\"\n                putExtra(Intent.EXTRA_SUBJECT, filename)\n                putExtra(Intent.EXTRA_STREAM, uri)\n                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)\n            }\n            startActivity(Intent.createChooser(shareIntent, \"測量データを保存・共有 ($filename)\"))\n        }\n    }\n\n    private fun speakInternal(text: String, gender: String, volume: Float) {\n        runCatching {\n            val params = Bundle().apply {\n                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))\n            }\n            tts?.setPitch(if (gender == \"male\") 0.85f else 1.08f)\n            tts?.setSpeechRate(1.05f)\n            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, \"s5_tts_${System.currentTimeMillis()}\")\n        }\n    }\n\n    override fun onInit(status: Int) {\n        if (status == TextToSpeech.SUCCESS) {\n            val resJapan = tts?.setLanguage(Locale.JAPAN) ?: TextToSpeech.LANG_NOT_SUPPORTED\n            var ok = resJapan != TextToSpeech.LANG_MISSING_DATA && resJapan != TextToSpeech.LANG_NOT_SUPPORTED\n            if (!ok) {\n                val resJa = tts?.setLanguage(Locale.JAPANESE) ?: TextToSpeech.LANG_NOT_SUPPORTED\n                ok = resJa != TextToSpeech.LANG_MISSING_DATA && resJa != TextToSpeech.LANG_NOT_SUPPORTED\n            }\n            if (!ok) {\n                val fallback = tts?.setLanguage(Locale.getDefault()) ?: TextToSpeech.LANG_NOT_SUPPORTED\n                ok = fallback != TextToSpeech.LANG_MISSING_DATA && fallback != TextToSpeech.LANG_NOT_SUPPORTED\n            }\n            ttsReady = ok\n            val pending = pendingTtsText\n            pendingTtsText = null\n            if (ok && !pending.isNullOrBlank()) {\n                speakInternal(pending, pendingTtsGender, pendingTtsVolume)\n            }\n        } else {\n            ttsReady = false\n        }\n    }\n\n    override fun onDestroy() {\n        super.onDestroy()\n        runCatching {\n            tts?.stop()\n            tts?.shutdown()\n        }\n        tts = null\n        ttsReady = false\n        btTransport.stopDiscovery()\n        ftEventCollectorJob?.cancel()\n        lifecycleScope.launch {\n            runCatching { ftConnectTransport.close() }\n            runCatching { btTransport.close() }\n            runCatching { bleTransport.close() }\n        }\n    }\n}\n"
+		content: "package com.fieldsurvey.s5\n\nimport android.Manifest\nimport android.annotation.SuppressLint\nimport android.app.Activity\nimport android.app.ActivityManager\nimport android.content.Context\nimport android.content.Intent\nimport android.content.pm.PackageManager\nimport android.net.Uri\nimport android.os.Build\nimport android.os.Bundle\nimport android.os.VibrationEffect\nimport android.os.Vibrator\nimport android.os.VibratorManager\nimport android.provider.MediaStore\nimport android.provider.Settings\nimport android.speech.tts.TextToSpeech\nimport android.util.Base64\nimport android.view.KeyEvent\nimport android.view.ViewGroup\nimport android.view.WindowManager\nimport android.webkit.GeolocationPermissions\nimport android.webkit.JavascriptInterface\nimport android.webkit.PermissionRequest\nimport android.webkit.ValueCallback\nimport android.webkit.WebChromeClient\nimport android.webkit.WebResourceRequest\nimport android.webkit.WebResourceResponse\nimport android.webkit.WebSettings\nimport android.webkit.WebView\nimport android.webkit.WebViewClient\nimport androidx.activity.ComponentActivity\nimport androidx.activity.OnBackPressedCallback\nimport androidx.activity.result.contract.ActivityResultContracts\nimport androidx.core.content.ContextCompat\nimport androidx.core.content.FileProvider\nimport androidx.core.view.WindowInsetsCompat\nimport androidx.core.view.WindowInsetsControllerCompat\nimport androidx.lifecycle.lifecycleScope\nimport androidx.webkit.WebViewAssetLoader\nimport android.bluetooth.BluetoothDevice\nimport com.fieldsurvey.s5.transport.BleS5Transport\nimport com.fieldsurvey.s5.transport.BluetoothDeviceInfo\nimport com.fieldsurvey.s5.transport.BluetoothSppTransport\nimport com.fieldsurvey.s5.transport.FtConnectTransport\nimport com.fieldsurvey.s5.transport.S5Transport\nimport kotlinx.coroutines.CancellationException\nimport kotlinx.coroutines.Job\nimport kotlinx.coroutines.channels.Channel\nimport kotlinx.coroutines.delay\nimport kotlinx.coroutines.isActive\nimport kotlinx.coroutines.launch\nimport org.json.JSONArray\nimport org.json.JSONObject\nimport java.io.File\nimport java.io.InputStream\nimport java.util.Locale\n\nclass MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {\n\n    private lateinit var btTransport: BluetoothSppTransport\n    private lateinit var bleTransport: BleS5Transport\n    private lateinit var ftConnectTransport: FtConnectTransport\n    private var activeTransport: S5Transport? = null\n    private var connectJob: Job? = null\n    private var rxCollectorJob: Job? = null\n    private var lostCollectorJob: Job? = null\n    private var txWorkerJob: Job? = null\n    private var nativeKeepaliveJob: Job? = null\n    private var txChannel: Channel<ByteArray>? = null\n    @Volatile\n    private var lastTxAtMs: Long = 0L\n    private var ftEventCollectorJob: Job? = null\n    private var ftJoystickJob: Job? = null\n    private var ftObserveJob: Job? = null\n    @Volatile\n    private var ftJoystickDir: Int = Int.MIN_VALUE\n    @Volatile\n    private var ftJoystickSpeed: Int = Int.MIN_VALUE\n\n    private var tts: TextToSpeech? = null\n    @Volatile\n    private var ttsReady: Boolean = false\n    private var pendingTtsText: String? = null\n    private var pendingTtsGender: String = \"female\"\n    private var pendingTtsVolume: Float = 1.0f\n\n    private lateinit var webView: WebView\n    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null\n    private var pendingCameraUri: Uri? = null\n    private var pendingSaveContent: String? = null\n    private var pendingSaveFilename: String? = null\n    @Volatile\n    private var remoteShutterInterceptEnabled: Boolean = true\n    @Volatile\n    private var remoteKeyCaptureActive: Boolean = false\n    @Volatile\n    private var immersiveLockEnabled: Boolean = false\n    private var lastReportedPinned: Boolean? = null\n    private var awaitingPinDialogResult: Boolean = false\n    private var pinCheckJob: Job? = null\n\n    private val requestBtPermissions = registerForActivityResult(\n        ActivityResultContracts.RequestMultiplePermissions()\n    ) { results ->\n        val allGranted = results.values.all { it }\n        evalJs(\"window.__onAndroidBtPermissionsResult && window.__onAndroidBtPermissionsResult(${if (allGranted) \"true\" else \"false\"})\")\n    }\n\n    private var pendingWebPermissionRequest: PermissionRequest? = null\n\n    private var pendingGeoOrigin: String? = null\n    private var pendingGeoCallback: GeolocationPermissions.Callback? = null\n\n    private val requestLocationPermission = registerForActivityResult(\n        ActivityResultContracts.RequestMultiplePermissions()\n    ) { results ->\n        val granted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true ||\n            results[Manifest.permission.ACCESS_COARSE_LOCATION] == true\n        val origin = pendingGeoOrigin\n        val cb = pendingGeoCallback\n        pendingGeoOrigin = null\n        pendingGeoCallback = null\n        cb?.invoke(origin, granted, false)\n    }\n\n    private val requestCameraPermission = registerForActivityResult(\n        ActivityResultContracts.RequestPermission()\n    ) { granted ->\n        val pending = pendingWebPermissionRequest\n        pendingWebPermissionRequest = null\n        if (pending != null) {\n            if (granted) {\n                pending.grant(pending.resources)\n            } else {\n                pending.deny()\n            }\n        }\n    }\n\n    private val fileChooserLauncher = registerForActivityResult(\n        ActivityResultContracts.StartActivityForResult()\n    ) { result ->\n        val cb = fileChooserCallback\n        fileChooserCallback = null\n        if (cb == null) return@registerForActivityResult\n\n        if (result.resultCode != Activity.RESULT_OK) {\n            cb.onReceiveValue(null)\n            return@registerForActivityResult\n        }\n\n        val data = result.data\n        val uris: Array<Uri>? = when {\n            data?.clipData != null -> {\n                val clip = data.clipData!!\n                Array(clip.itemCount) { idx -> clip.getItemAt(idx).uri }\n            }\n            data?.data != null -> arrayOf(data.data!!)\n            pendingCameraUri != null -> arrayOf(pendingCameraUri!!)\n            else -> null\n        }\n        pendingCameraUri = null\n        cb.onReceiveValue(uris)\n    }\n\n    private val createDocumentLauncher = registerForActivityResult(\n        ActivityResultContracts.CreateDocument(\"*/*\")\n    ) { uri ->\n        val content = pendingSaveContent\n        val filename = pendingSaveFilename ?: \"export.txt\"\n        pendingSaveContent = null\n        pendingSaveFilename = null\n        if (uri != null && content != null) {\n            val writeOk = runCatching {\n                val stream = contentResolver.openOutputStream(uri, \"wt\")\n                    ?: contentResolver.openOutputStream(uri)\n                    ?: throw IllegalStateException(\"Cannot open output stream\")\n                stream.use { out ->\n                    out.write(content.toByteArray(Charsets.UTF_8))\n                    out.flush()\n                }\n            }.isSuccess\n            if (!writeOk) {\n                shareTextFileInternal(filename, content)\n            }\n        } else if (uri != null && content == null) {\n            evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error('ファイル保存データが見つかりません。再度出力してください')\")\n        }\n    }\n\n    @SuppressLint(\"SetJavaScriptEnabled\")\n    override fun onCreate(savedInstanceState: Bundle?) {\n        super.onCreate(savedInstanceState)\n        if (savedInstanceState != null) {\n            pendingSaveContent = savedInstanceState.getString(\"pendingSaveContent\")\n            pendingSaveFilename = savedInstanceState.getString(\"pendingSaveFilename\")\n        }\n\n        tts = TextToSpeech(this, this)\n        btTransport = BluetoothSppTransport(applicationContext, lifecycleScope)\n        bleTransport = BleS5Transport(applicationContext, lifecycleScope)\n        ftConnectTransport = FtConnectTransport(applicationContext, lifecycleScope)\n        ftEventCollectorJob = lifecycleScope.launch {\n            ftConnectTransport.events.collect { json ->\n                evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($json)\")\n            }\n        }\n\n        val assetLoader = WebViewAssetLoader.Builder()\n            .setDomain(\"appassets.androidplatform.net\")\n            .addPathHandler(\"/\") { path ->\n                serveWebAsset(path)\n            }\n            .build()\n\n        webView = WebView(this).apply {\n            layoutParams = ViewGroup.LayoutParams(\n                ViewGroup.LayoutParams.MATCH_PARENT,\n                ViewGroup.LayoutParams.MATCH_PARENT\n            )\n            settings.apply {\n                javaScriptEnabled = true\n                domStorageEnabled = true\n                databaseEnabled = true\n                setGeolocationEnabled(true)\n                mediaPlaybackRequiresUserGesture = false\n                allowFileAccess = false\n                allowContentAccess = true\n                useWideViewPort = true\n                loadWithOverviewMode = true\n                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE\n            }\n\n            addJavascriptInterface(AndroidS5Bridge(), \"AndroidS5Bridge\")\n\n            webViewClient = object : WebViewClient() {\n                override fun shouldInterceptRequest(\n                    view: WebView?,\n                    request: WebResourceRequest?\n                ): WebResourceResponse? {\n                    val url = request?.url ?: return null\n                    if (url.host == \"appassets.androidplatform.net\") {\n                        return assetLoader.shouldInterceptRequest(url)\n                    }\n                    return super.shouldInterceptRequest(view, request)\n                }\n\n                override fun onPageFinished(view: WebView?, url: String?) {\n                    super.onPageFinished(view, url)\n                    notifyScreenPinState(force = true)\n                }\n            }\n\n            webChromeClient = object : WebChromeClient() {\n                override fun onGeolocationPermissionsShowPrompt(\n                    origin: String?,\n                    callback: GeolocationPermissions.Callback?\n                ) {\n                    if (callback == null) return\n                    val fineGranted = ContextCompat.checkSelfPermission(\n                        this@MainActivity,\n                        Manifest.permission.ACCESS_FINE_LOCATION\n                    ) == PackageManager.PERMISSION_GRANTED\n                    val coarseGranted = ContextCompat.checkSelfPermission(\n                        this@MainActivity,\n                        Manifest.permission.ACCESS_COARSE_LOCATION\n                    ) == PackageManager.PERMISSION_GRANTED\n                    if (fineGranted || coarseGranted) {\n                        callback.invoke(origin, true, false)\n                    } else {\n                        pendingGeoCallback?.invoke(pendingGeoOrigin, false, false)\n                        pendingGeoOrigin = origin\n                        pendingGeoCallback = callback\n                        requestLocationPermission.launch(\n                            arrayOf(\n                                Manifest.permission.ACCESS_FINE_LOCATION,\n                                Manifest.permission.ACCESS_COARSE_LOCATION\n                            )\n                        )\n                    }\n                }\n\n                override fun onPermissionRequest(request: PermissionRequest?) {\n                    if (request == null) return\n                    val needsCamera = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)\n                    if (needsCamera && ContextCompat.checkSelfPermission(\n                            this@MainActivity,\n                            Manifest.permission.CAMERA\n                        ) != PackageManager.PERMISSION_GRANTED\n                    ) {\n                        pendingWebPermissionRequest = request\n                        requestCameraPermission.launch(Manifest.permission.CAMERA)\n                    } else {\n                        request.grant(request.resources)\n                    }\n                }\n\n                override fun onShowFileChooser(\n                    webView: WebView?,\n                    filePathCallback: ValueCallback<Array<Uri>>?,\n                    fileChooserParams: FileChooserParams?\n                ): Boolean {\n                    fileChooserCallback?.onReceiveValue(null)\n                    fileChooserCallback = filePathCallback\n\n                    val acceptTypes = fileChooserParams?.acceptTypes.orEmpty()\n                    val wantsImage = acceptTypes.any { it.contains(\"image\") }\n                    val wantsCamera = fileChooserParams?.isCaptureEnabled == true || wantsImage\n\n                    if (wantsCamera && ContextCompat.checkSelfPermission(\n                            this@MainActivity,\n                            Manifest.permission.CAMERA\n                        ) != PackageManager.PERMISSION_GRANTED\n                    ) {\n                        requestCameraPermission.launch(Manifest.permission.CAMERA)\n                    }\n\n                    val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {\n                        addCategory(Intent.CATEGORY_OPENABLE)\n                        type = if (wantsImage) \"image/*\" else \"*/*\"\n                    }\n\n                    var captureIntent: Intent? = null\n                    if (wantsCamera) {\n                        runCatching {\n                            val photoFile = File(cacheDir, \"site_photo_${System.currentTimeMillis()}.jpg\")\n                            val uri = FileProvider.getUriForFile(\n                                this@MainActivity,\n                                \"${packageName}.fileprovider\",\n                                photoFile\n                            )\n                            pendingCameraUri = uri\n                            captureIntent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {\n                                putExtra(MediaStore.EXTRA_OUTPUT, uri)\n                                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)\n                            }\n                        }\n                    }\n\n                    val chooser = Intent(Intent.ACTION_CHOOSER).apply {\n                        putExtra(Intent.EXTRA_INTENT, contentIntent)\n                        captureIntent?.let { cap ->\n                            putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(cap))\n                        }\n                    }\n                    runCatching {\n                        fileChooserLauncher.launch(chooser)\n                    }.onFailure {\n                        fileChooserCallback?.onReceiveValue(null)\n                        fileChooserCallback = null\n                    }\n                    return true\n                }\n            }\n        }\n\n        setContentView(webView)\n\n        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {\n            override fun handleOnBackPressed() {\n                if (webView.canGoBack()) {\n                    webView.goBack()\n                } else if (isScreenPinnedInternal()) {\n                    evalJs(\"window.__onAndroidScreenPinBackBlocked && window.__onAndroidScreenPinBackBlocked()\")\n                } else {\n                    isEnabled = false\n                    onBackPressedDispatcher.onBackPressed()\n                }\n            }\n        })\n\n        // Request BT permissions cleanly on startup if missing\n        ensureBluetoothPermissions(silentIfGranted = true)\n\n        webView.loadUrl(\"https://appassets.androidplatform.net/index.html\")\n    }\n\n    override fun dispatchKeyEvent(event: KeyEvent): Boolean {\n        val mappedKey = when (event.keyCode) {\n            KeyEvent.KEYCODE_VOLUME_UP -> \"AudioVolumeUp\"\n            KeyEvent.KEYCODE_VOLUME_DOWN -> \"AudioVolumeDown\"\n            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> \"MediaTrackPrevious\"\n            KeyEvent.KEYCODE_MEDIA_NEXT -> \"MediaTrackNext\"\n            KeyEvent.KEYCODE_MEDIA_STOP -> \"MediaStop\"\n            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,\n            KeyEvent.KEYCODE_MEDIA_PLAY,\n            KeyEvent.KEYCODE_MEDIA_PAUSE,\n            KeyEvent.KEYCODE_HEADSETHOOK -> \"MediaPlayPause\"\n            KeyEvent.KEYCODE_CAMERA -> \"Camera\"\n            else -> null\n        }\n\n        if (mappedKey != null && (remoteShutterInterceptEnabled || remoteKeyCaptureActive)) {\n            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {\n                val keyQuoted = JSONObject.quote(mappedKey)\n                evalJs(\n                    \"window.dispatchEvent(new KeyboardEvent('keydown', { key: $keyQuoted, bubbles: true, cancelable: true }))\"\n                )\n            }\n            return true\n        }\n        return super.dispatchKeyEvent(event)\n    }\n\n    private fun serveWebAsset(rawPath: String): WebResourceResponse? {\n        val clean = rawPath.trimStart('/').ifEmpty { \"index.html\" }\n        val assetPath = \"web/$clean\"\n        val stream: InputStream = runCatching { assets.open(assetPath) }.getOrNull()\n            ?: runCatching { assets.open(\"web/index.html\") }.getOrNull()\n            ?: return null\n\n        val mime = when {\n            clean.endsWith(\".html\", ignoreCase = true) -> \"text/html\"\n            clean.endsWith(\".js\", ignoreCase = true) || clean.endsWith(\".mjs\", ignoreCase = true) -> \"application/javascript\"\n            clean.endsWith(\".css\", ignoreCase = true) -> \"text/css\"\n            clean.endsWith(\".json\", ignoreCase = true) || clean.endsWith(\".webmanifest\", ignoreCase = true) -> \"application/json\"\n            clean.endsWith(\".svg\", ignoreCase = true) -> \"image/svg+xml\"\n            clean.endsWith(\".png\", ignoreCase = true) -> \"image/png\"\n            clean.endsWith(\".jpg\", ignoreCase = true) || clean.endsWith(\".jpeg\", ignoreCase = true) -> \"image/jpeg\"\n            clean.endsWith(\".woff2\", ignoreCase = true) -> \"font/woff2\"\n            clean.endsWith(\".woff\", ignoreCase = true) -> \"font/woff\"\n            clean.endsWith(\".ico\", ignoreCase = true) -> \"image/x-icon\"\n            else -> \"text/plain\"\n        }\n        return WebResourceResponse(mime, \"UTF-8\", stream)\n    }\n\n    private fun evalJs(script: String) {\n        runOnUiThread {\n            if (::webView.isInitialized) {\n                webView.evaluateJavascript(script, null)\n            }\n        }\n    }\n\n    private fun isScreenPinnedInternal(): Boolean {\n        return runCatching {\n            val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager\n            am != null && am.lockTaskModeState != ActivityManager.LOCK_TASK_MODE_NONE\n        }.getOrDefault(false)\n    }\n\n    private fun applyImmersiveAndKeepScreenOn(enable: Boolean) {\n        runOnUiThread {\n            runCatching {\n                if (enable) {\n                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                } else {\n                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                }\n                val controller = WindowInsetsControllerCompat(window, window.decorView)\n                controller.systemBarsBehavior =\n                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE\n                if (enable) {\n                    controller.hide(WindowInsetsCompat.Type.systemBars())\n                } else {\n                    controller.show(WindowInsetsCompat.Type.systemBars())\n                }\n            }\n        }\n    }\n\n    private fun notifyScreenPinState(force: Boolean = false) {\n        val pinned = isScreenPinnedInternal()\n        if (!pinned && immersiveLockEnabled && !awaitingPinDialogResult) {\n            immersiveLockEnabled = false\n            applyImmersiveAndKeepScreenOn(false)\n        } else if (pinned && immersiveLockEnabled) {\n            applyImmersiveAndKeepScreenOn(true)\n        }\n        if (force || lastReportedPinned != pinned) {\n            lastReportedPinned = pinned\n            evalJs(\"window.__onAndroidScreenPinChanged && window.__onAndroidScreenPinChanged(${if (pinned) \"true\" else \"false\"})\")\n        }\n    }\n\n    override fun onResume() {\n        super.onResume()\n        notifyScreenPinState()\n    }\n\n    override fun onWindowFocusChanged(hasFocus: Boolean) {\n        super.onWindowFocusChanged(hasFocus)\n        if (hasFocus) {\n            if (awaitingPinDialogResult) {\n                awaitingPinDialogResult = false\n                pinCheckJob?.cancel()\n                val pinned = isScreenPinnedInternal()\n                if (!pinned && immersiveLockEnabled) {\n                    immersiveLockEnabled = false\n                    applyImmersiveAndKeepScreenOn(false)\n                }\n                notifyScreenPinState(force = true)\n                evalJs(\"window.__onAndroidScreenPinAttemptResult && window.__onAndroidScreenPinAttemptResult(${if (pinned) \"true\" else \"false\"})\")\n            } else {\n                notifyScreenPinState()\n            }\n        }\n    }\n\n    private fun attachTransport(transport: S5Transport, mode: String) {\n        rxCollectorJob?.cancel()\n        lostCollectorJob?.cancel()\n        txWorkerJob?.cancel()\n        nativeKeepaliveJob?.cancel()\n        txChannel?.close()\n        activeTransport = transport\n        lastTxAtMs = System.currentTimeMillis()\n        runOnUiThread {\n            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n        }\n\n        val ch = Channel<ByteArray>(Channel.UNLIMITED)\n        txChannel = ch\n        txWorkerJob = lifecycleScope.launch {\n            for (payload in ch) {\n                if (activeTransport !== transport || !transport.isConnected) continue\n                val res = runCatching {\n                    transport.write(payload)\n                    lastTxAtMs = System.currentTimeMillis()\n                }\n                res.onFailure { err ->\n                    val errMsg = err.message ?: \"送信エラー\"\n                    if (!transport.isConnected) {\n                        val msg = JSONObject.quote(\"送信エラー: $errMsg\")\n                        evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                    }\n                }\n            }\n        }\n        nativeKeepaliveJob = lifecycleScope.launch {\n            val slipKeepalive = byteArrayOf(0xFF.toByte(), 0xC0.toByte())\n            while (isActive && activeTransport === transport && transport.isConnected) {\n                delay(2500L)\n                if (activeTransport !== transport || !transport.isConnected) break\n                val idleMs = System.currentTimeMillis() - lastTxAtMs\n                if (idleMs >= 2300L) {\n                    ch.trySend(slipKeepalive)\n                }\n            }\n        }\n\n        rxCollectorJob = lifecycleScope.launch {\n            transport.incomingBytes.collect { bytes ->\n                val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)\n                evalJs(\"window.__onAndroidS5Bytes && window.__onAndroidS5Bytes('$b64')\")\n            }\n        }\n        lostCollectorJob = lifecycleScope.launch {\n            transport.connectionLost.collect { reason ->\n                val escaped = JSONObject.quote(reason)\n                evalJs(\"window.__onAndroidS5Disconnected && window.__onAndroidS5Disconnected($escaped)\")\n            }\n        }\n\n        val labelQuoted = JSONObject.quote(transport.connectionLabel)\n        evalJs(\"window.__onAndroidS5Connected && window.__onAndroidS5Connected('$mode', $labelQuoted)\")\n    }\n\n    private fun ensureBluetoothPermissions(silentIfGranted: Boolean) {\n        val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {\n            listOf(\n                Manifest.permission.BLUETOOTH_CONNECT,\n                Manifest.permission.BLUETOOTH_SCAN\n            )\n        } else {\n            listOf(Manifest.permission.ACCESS_FINE_LOCATION)\n        }.filter {\n            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED\n        }\n\n        if (needed.isNotEmpty()) {\n            requestBtPermissions.launch(needed.toTypedArray())\n        } else if (!silentIfGranted) {\n            evalJs(\"window.__onAndroidBtPermissionsResult && window.__onAndroidBtPermissionsResult(true)\")\n        }\n    }\n\n    private fun deviceToJson(d: BluetoothDeviceInfo): JSONObject {\n        return JSONObject().apply {\n            put(\"name\", d.name)\n            put(\"address\", d.address)\n            put(\"deviceType\", d.deviceType)\n            put(\"bonded\", d.bonded)\n            if (d.rssi != null) put(\"rssi\", d.rssi)\n        }\n    }\n\n    inner class AndroidS5Bridge {\n        @JavascriptInterface\n        fun isAndroidNative(): Boolean = true\n\n        @JavascriptInterface\n        fun getBluetoothStatusJson(): String {\n            val arr = JSONArray()\n            btTransport.getBondedDevices().forEach { arr.put(deviceToJson(it)) }\n            return JSONObject().apply {\n                put(\"supported\", btTransport.isBluetoothSupported())\n                put(\"enabled\", btTransport.isBluetoothEnabled())\n                put(\"hasPermission\", btTransport.hasRequiredPermissions())\n                put(\"devices\", arr)\n            }.toString()\n        }\n\n        @JavascriptInterface\n        fun requestBluetoothPermissions() {\n            runOnUiThread {\n                ensureBluetoothPermissions(silentIfGranted = false)\n            }\n        }\n\n        @JavascriptInterface\n        fun openBluetoothSettings() {\n            runOnUiThread {\n                runCatching {\n                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun startBluetoothScan() {\n            runOnUiThread {\n                if (!btTransport.hasRequiredPermissions()) {\n                    ensureBluetoothPermissions(silentIfGranted = false)\n                    evalJs(\"window.__onAndroidBtScanFinished && window.__onAndroidBtScanFinished()\")\n                    return@runOnUiThread\n                }\n                btTransport.startDiscovery(\n                    onDeviceFound = { info ->\n                        val json = deviceToJson(info).toString()\n                        evalJs(\"window.__onAndroidBtDeviceFound && window.__onAndroidBtDeviceFound($json)\")\n                    },\n                    onFinished = {\n                        evalJs(\"window.__onAndroidBtScanFinished && window.__onAndroidBtScanFinished()\")\n                    }\n                )\n            }\n        }\n\n        @JavascriptInterface\n        fun stopBluetoothScan() {\n            runOnUiThread {\n                btTransport.stopDiscovery()\n            }\n        }\n\n        @JavascriptInterface\n        fun connectBluetooth(address: String) {\n            connectJob?.cancel()\n            connectJob = lifecycleScope.launch {\n                try {\n                    rxCollectorJob?.cancel()\n                    lostCollectorJob?.cancel()\n                    activeTransport = null\n                    btTransport.stopDiscovery()\n                    runCatching { ftConnectTransport.close() }\n                    runCatching { btTransport.close() }\n                    runCatching { bleTransport.close() }\n\n                    val device = btTransport.findDeviceByAddress(address)\n                        ?: throw IllegalArgumentException(\"Bluetooth機器が見つかりません ($address)\")\n\n                    @SuppressLint(\"MissingPermission\")\n                    val devType = runCatching { device.type }.getOrDefault(BluetoothDevice.DEVICE_TYPE_UNKNOWN)\n\n                    if (devType == BluetoothDevice.DEVICE_TYPE_LE) {\n                        try {\n                            bleTransport.connect(device)\n                            attachTransport(bleTransport, \"android_bt\")\n                        } catch (bleErr: Exception) {\n                            if (bleErr is CancellationException) throw bleErr\n                            // Fallback to Classic SPP in case Android cached stale LE type\n                            try {\n                                btTransport.connect(device)\n                                attachTransport(btTransport, \"android_bt\")\n                            } catch (sppErr: Exception) {\n                                if (sppErr is CancellationException) throw sppErr\n                                throw IllegalStateException(\"${bleErr.message} / ${sppErr.message}\")\n                            }\n                        }\n                    } else {\n                        try {\n                            btTransport.connect(device)\n                            attachTransport(btTransport, \"android_bt\")\n                        } catch (sppErr: Exception) {\n                            if (sppErr is CancellationException) throw sppErr\n                            if (devType == BluetoothDevice.DEVICE_TYPE_DUAL || devType == BluetoothDevice.DEVICE_TYPE_UNKNOWN) {\n                                try {\n                                    bleTransport.connect(device)\n                                    attachTransport(bleTransport, \"android_bt\")\n                                } catch (bleErr: Exception) {\n                                    if (bleErr is CancellationException) throw bleErr\n                                    throw IllegalStateException(\"${sppErr.message} / ${bleErr.message}\")\n                                }\n                            } else {\n                                throw sppErr\n                            }\n                        }\n                    }\n                } catch (ce: CancellationException) {\n                    throw ce\n                } catch (err: Exception) {\n                    val msg = JSONObject.quote(err.message ?: \"Bluetooth接続に失敗しました\")\n                    evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun isFtConnectInstalled(): Boolean = ftConnectTransport.isInstalled()\n\n        @JavascriptInterface\n        fun openFtConnectApp(): Boolean {\n            val launchIntent = packageManager.getLaunchIntentForPackage(FtConnectTransport.FTCONNECT_PACKAGE)\n                ?: return false\n            runOnUiThread {\n                runCatching {\n                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)\n                    startActivity(launchIntent)\n                }\n            }\n            return true\n        }\n\n        @JavascriptInterface\n        fun connectFtConnectBluetooth(address: String, deviceType: Int) {\n            connectJob?.cancel()\n            connectJob = lifecycleScope.launch {\n                try {\n                    rxCollectorJob?.cancel()\n                    lostCollectorJob?.cancel()\n                    activeTransport = null\n                    btTransport.stopDiscovery()\n                    runCatching { btTransport.close() }\n                    runCatching { bleTransport.close() }\n                    runCatching { ftConnectTransport.close() }\n\n                    val label = ftConnectTransport.connectBluetooth(address, deviceType)\n                    runOnUiThread {\n                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                    }\n                    val labelQuoted = JSONObject.quote(label)\n                    evalJs(\"window.__onAndroidS5Connected && window.__onAndroidS5Connected('android_ftconnect', $labelQuoted)\")\n                } catch (ce: CancellationException) {\n                    throw ce\n                } catch (err: Exception) {\n                    val msg = JSONObject.quote(err.message ?: \"FTConnect接続に失敗しました\")\n                    evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectObserve(requestId: String, withDistance: Boolean) {\n            ftObserveJob?.cancel()\n            ftObserveJob = lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.observe(withDistance)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect観測エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStartTrackingRpc(requestId: String, enableAutolock: Boolean) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.startTrackingSession(enableAutolock)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect TRK開始エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStopTrackingRpc(requestId: String) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.stopTrackingSession()\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect TRK停止エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSearch(requestId: String, hRangeDeg: Float, vRangeDeg: Float) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.search(hRangeDeg, vRangeDeg)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnectサーチエラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectTurnTo(requestId: String, haRad: Double, vaRad: Double) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.turnTo(haRad, vaRad)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect旋回エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectTurnBy(requestId: String, deltaHaRad: Double, deltaVaRad: Double) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.turnBy(deltaHaRad, deltaVaRad)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect相対旋回エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectTurnByNoUnlock(requestId: String, deltaHaRad: Double, deltaVaRad: Double) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    val ok = ftConnectTransport.turnBy(deltaHaRad, deltaVaRad, allowLockFallback = false)\n                    JSONObject().apply { put(\"ok\", ok) }\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect相対旋回エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectJoystick(direction: Int, speed: Int) {\n            if (ftJoystickJob?.isActive == true && ftJoystickDir == direction && ftJoystickSpeed == speed) {\n                return\n            }\n            ftJoystickDir = direction\n            ftJoystickSpeed = speed\n            ftJoystickJob = lifecycleScope.launch {\n                runCatching {\n                    ftConnectTransport.startJoystick(direction, speed)\n                }.onFailure { err ->\n                    if (err is CancellationException) return@onFailure\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ジョイスティック旋回エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStop() {\n            ftJoystickDir = Int.MIN_VALUE\n            ftJoystickSpeed = Int.MIN_VALUE\n            ftJoystickJob?.cancel()\n            ftJoystickJob = null\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.stopJoystick() }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStopSearch() {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.stopSearch() }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectStopObserve() {\n            ftObserveJob?.cancel()\n            ftObserveJob = null\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.stopObserve() }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetLockMode(lockMode: Int) {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.setLockMode(lockMode) }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect 追尾モード設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetLockModeRpc(requestId: String, lockMode: Int) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setLockMode(lockMode)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect 追尾モード設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetTarget(targetType: Int, activeTargetId: Int, useLaser: Boolean, guideLight: Boolean) {\n            lifecycleScope.launch {\n                runCatching {\n                    ftConnectTransport.setTargetAndLaser(targetType, activeTargetId, useLaser, guideLight)\n                }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ターゲット/レーザー設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetTargetRpc(\n            requestId: String,\n            targetType: Int,\n            activeTargetId: Int,\n            useLaser: Boolean,\n            guideLight: Boolean\n        ) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setTargetAndLaser(targetType, activeTargetId, useLaser, guideLight)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect ターゲット/レーザー設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetGuideLight(enabled: Boolean) {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.setGuideLight(enabled) }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ガイドライト設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetGuideLightRpc(requestId: String, enabled: Boolean) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setGuideLight(enabled)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect ガイドライト設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetStatusLight(enabled: Boolean) {\n            lifecycleScope.launch {\n                runCatching { ftConnectTransport.setStatusLight(enabled) }.onFailure { err ->\n                    val ev = JSONObject().apply {\n                        put(\"type\", \"ft_error\")\n                        put(\"message\", err.message ?: \"FTConnect ステータスライト設定エラー\")\n                    }.toString()\n                    evalJs(\"window.__onAndroidFtConnectEvent && window.__onAndroidFtConnectEvent($ev)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun ftConnectSetStatusLightRpc(requestId: String, enabled: Boolean) {\n            lifecycleScope.launch {\n                val reqQuoted = JSONObject.quote(requestId)\n                runCatching {\n                    ftConnectTransport.setStatusLight(enabled)\n                }.onSuccess { resultJson ->\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)\")\n                }.onFailure { err ->\n                    val errQuoted = JSONObject.quote(err.message ?: \"FTConnect ステータスライト設定エラー\")\n                    evalJs(\"window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)\")\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun setRemoteShutterIntercept(enabled: Boolean, captureActive: Boolean) {\n            remoteShutterInterceptEnabled = enabled\n            remoteKeyCaptureActive = captureActive\n        }\n\n        @JavascriptInterface\n        fun writeBase64(base64: String) {\n            val data = runCatching { Base64.decode(base64, Base64.NO_WRAP) }.getOrNull() ?: return\n            val queued = txChannel?.trySend(data)?.isSuccess == true\n            if (!queued) {\n                lifecycleScope.launch {\n                    runCatching {\n                        activeTransport?.write(data)\n                        lastTxAtMs = System.currentTimeMillis()\n                    }.onFailure { err ->\n                        val transportDead = activeTransport?.isConnected != true\n                        if (transportDead) {\n                            val msg = JSONObject.quote(\"送信エラー: ${err.message}\")\n                            evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                        }\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun disconnect() {\n            connectJob?.cancel()\n            connectJob = null\n            lifecycleScope.launch {\n                rxCollectorJob?.cancel()\n                lostCollectorJob?.cancel()\n                txWorkerJob?.cancel()\n                nativeKeepaliveJob?.cancel()\n                txChannel?.close()\n                txChannel = null\n                activeTransport = null\n                btTransport.stopDiscovery()\n                runCatching { ftConnectTransport.close() }\n                runCatching { btTransport.close() }\n                runCatching { bleTransport.close() }\n                runOnUiThread {\n                    if (!immersiveLockEnabled) {\n                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun saveTextFile(filename: String, content: String) {\n            runOnUiThread {\n                pendingSaveContent = content\n                pendingSaveFilename = filename\n                runCatching {\n                    createDocumentLauncher.launch(filename)\n                }.onFailure {\n                    pendingSaveContent = null\n                    pendingSaveFilename = null\n                    shareTextFileInternal(filename, content)\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun speakJa(text: String, gender: String) {\n            speakJaWithVolume(text, gender, 1.0f)\n        }\n\n        @JavascriptInterface\n        fun speakJaWithVolume(text: String, gender: String, volume: Float) {\n            if (text.isBlank() || volume <= 0.001f) return\n            val clampedVol = volume.coerceIn(0f, 1f)\n            runOnUiThread {\n                if (!ttsReady) {\n                    pendingTtsText = text\n                    pendingTtsGender = gender\n                    pendingTtsVolume = clampedVol\n                    return@runOnUiThread\n                }\n                speakInternal(text, gender, clampedVol)\n            }\n        }\n\n        @JavascriptInterface\n        fun stopSpeech() {\n            runOnUiThread {\n                runCatching {\n                    tts?.stop()\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun vibrateMs(durationMs: Int) {\n            vibratePattern(durationMs.coerceIn(5, 2000).toString())\n        }\n\n        @JavascriptInterface\n        fun vibratePattern(csvDurationsMs: String) {\n            val parts = csvDurationsMs.split(\",\")\n                .mapNotNull { it.trim().toLongOrNull() }\n                .filter { it >= 0L }\n            if (parts.isEmpty()) return\n            runCatching {\n                val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {\n                    val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager\n                    vm?.defaultVibrator\n                } else {\n                    @Suppress(\"DEPRECATION\")\n                    getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator\n                }\n                if (vibrator == null || !vibrator.hasVibrator()) return@runCatching\n                if (parts.size == 1) {\n                    val ms = parts[0].coerceIn(5L, 2000L)\n                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n                        vibrator.vibrate(\n                            VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE)\n                        )\n                    } else {\n                        @Suppress(\"DEPRECATION\")\n                        vibrator.vibrate(ms)\n                    }\n                } else {\n                    // JS navigator.vibrate uses [vibrate, pause, vibrate, ...]; Android waveform starts with wait=0\n                    val timings = LongArray(parts.size + 1)\n                    timings[0] = 0L\n                    for (i in parts.indices) {\n                        timings[i + 1] = parts[i].coerceIn(0L, 2000L)\n                    }\n                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {\n                        vibrator.vibrate(VibrationEffect.createWaveform(timings, -1))\n                    } else {\n                        @Suppress(\"DEPRECATION\")\n                        vibrator.vibrate(timings, -1)\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun shareTextFile(filename: String, content: String) {\n            runOnUiThread {\n                shareTextFileInternal(filename, content)\n            }\n        }\n\n        @JavascriptInterface\n        fun isScreenPinned(): Boolean = isScreenPinnedInternal()\n\n        @JavascriptInterface\n        fun isImmersiveModeEnabled(): Boolean = immersiveLockEnabled\n\n        @JavascriptInterface\n        fun startScreenPinning(enableImmersive: Boolean) {\n            runOnUiThread {\n                immersiveLockEnabled = enableImmersive\n                awaitingPinDialogResult = true\n                val result = runCatching {\n                    if (enableImmersive) {\n                        applyImmersiveAndKeepScreenOn(true)\n                    }\n                    startLockTask()\n                }\n                if (result.isFailure) {\n                    awaitingPinDialogResult = false\n                    immersiveLockEnabled = false\n                    applyImmersiveAndKeepScreenOn(false)\n                    val msg = JSONObject.quote(\n                        result.exceptionOrNull()?.message ?: \"画面固定を開始できませんでした\"\n                    )\n                    evalJs(\"window.__onAndroidS5Error && window.__onAndroidS5Error($msg)\")\n                    evalJs(\"window.__onAndroidScreenPinAttemptResult && window.__onAndroidScreenPinAttemptResult(false)\")\n                    return@runOnUiThread\n                }\n                pinCheckJob?.cancel()\n                pinCheckJob = lifecycleScope.launch {\n                    delay(1100)\n                    if (awaitingPinDialogResult && hasWindowFocus()) {\n                        awaitingPinDialogResult = false\n                        val pinned = isScreenPinnedInternal()\n                        if (!pinned && immersiveLockEnabled) {\n                            immersiveLockEnabled = false\n                            applyImmersiveAndKeepScreenOn(false)\n                        }\n                        notifyScreenPinState(force = true)\n                        evalJs(\"window.__onAndroidScreenPinAttemptResult && window.__onAndroidScreenPinAttemptResult(${if (pinned) \"true\" else \"false\"})\")\n                    }\n                }\n            }\n        }\n\n        @JavascriptInterface\n        fun stopScreenPinning() {\n            runOnUiThread {\n                awaitingPinDialogResult = false\n                pinCheckJob?.cancel()\n                immersiveLockEnabled = false\n                runCatching { stopLockTask() }\n                applyImmersiveAndKeepScreenOn(false)\n                notifyScreenPinState(force = true)\n            }\n        }\n\n        @JavascriptInterface\n        fun setImmersiveMode(enabled: Boolean) {\n            runOnUiThread {\n                immersiveLockEnabled = enabled\n                applyImmersiveAndKeepScreenOn(enabled)\n            }\n        }\n\n        @JavascriptInterface\n        fun openScreenPinningSettings() {\n            runOnUiThread {\n                runCatching {\n                    startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))\n                }.onFailure {\n                    runCatching { startActivity(Intent(Settings.ACTION_SETTINGS)) }\n                }\n            }\n        }\n    }\n\n    override fun onSaveInstanceState(outState: Bundle) {\n        super.onSaveInstanceState(outState)\n        if (pendingSaveContent != null) {\n            outState.putString(\"pendingSaveContent\", pendingSaveContent)\n        }\n        if (pendingSaveFilename != null) {\n            outState.putString(\"pendingSaveFilename\", pendingSaveFilename)\n        }\n    }\n\n    private fun shareTextFileInternal(filename: String, content: String) {\n        runCatching {\n            val safeName = filename.replace(Regex(\"[^a-zA-Z0-9._\\\\-\\\\u3000-\\\\u9FFF]\"), \"_\")\n            val outFile = File(cacheDir, safeName)\n            outFile.writeText(content, Charsets.UTF_8)\n            val uri = FileProvider.getUriForFile(\n                this@MainActivity,\n                \"${packageName}.fileprovider\",\n                outFile\n            )\n            val shareIntent = Intent(Intent.ACTION_SEND).apply {\n                type = \"text/plain\"\n                putExtra(Intent.EXTRA_SUBJECT, filename)\n                putExtra(Intent.EXTRA_STREAM, uri)\n                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)\n            }\n            startActivity(Intent.createChooser(shareIntent, \"測量データを保存・共有 ($filename)\"))\n        }\n    }\n\n    private fun speakInternal(text: String, gender: String, volume: Float) {\n        runCatching {\n            val params = Bundle().apply {\n                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))\n            }\n            tts?.setPitch(if (gender == \"male\") 0.85f else 1.08f)\n            tts?.setSpeechRate(1.05f)\n            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, \"s5_tts_${System.currentTimeMillis()}\")\n        }\n    }\n\n    override fun onInit(status: Int) {\n        if (status == TextToSpeech.SUCCESS) {\n            val resJapan = tts?.setLanguage(Locale.JAPAN) ?: TextToSpeech.LANG_NOT_SUPPORTED\n            var ok = resJapan != TextToSpeech.LANG_MISSING_DATA && resJapan != TextToSpeech.LANG_NOT_SUPPORTED\n            if (!ok) {\n                val resJa = tts?.setLanguage(Locale.JAPANESE) ?: TextToSpeech.LANG_NOT_SUPPORTED\n                ok = resJa != TextToSpeech.LANG_MISSING_DATA && resJa != TextToSpeech.LANG_NOT_SUPPORTED\n            }\n            if (!ok) {\n                val fallback = tts?.setLanguage(Locale.getDefault()) ?: TextToSpeech.LANG_NOT_SUPPORTED\n                ok = fallback != TextToSpeech.LANG_MISSING_DATA && fallback != TextToSpeech.LANG_NOT_SUPPORTED\n            }\n            ttsReady = ok\n            val pending = pendingTtsText\n            pendingTtsText = null\n            if (ok && !pending.isNullOrBlank()) {\n                speakInternal(pending, pendingTtsGender, pendingTtsVolume)\n            }\n        } else {\n            ttsReady = false\n        }\n    }\n\n    override fun onDestroy() {\n        super.onDestroy()\n        runCatching {\n            tts?.stop()\n            tts?.shutdown()\n        }\n        tts = null\n        ttsReady = false\n        btTransport.stopDiscovery()\n        ftEventCollectorJob?.cancel()\n        lifecycleScope.launch {\n            runCatching { ftConnectTransport.close() }\n            runCatching { btTransport.close() }\n            runCatching { bleTransport.close() }\n        }\n    }\n}\n"
 	},
 	{
 		id: "main_screen",
@@ -60056,6 +60126,7 @@ function App() {
 			edmMode: telemetry.edmMode,
 			targetKind: telemetry.targetKind
 		};
+		if (telemetry.isMeasuring) return;
 		if (!hwChanged) return;
 		const { selectedPrism: curPrism, ht: curHt, htUnset: curHtUnset } = latestSelectionRef.current;
 		const hwKind = telemetry.edmMode === "DR" ? "nonprism" : telemetry.targetKind ?? (curPrism.kind === "nonprism" ? "prism" : curPrism.kind);
@@ -60098,6 +60169,7 @@ function App() {
 	}, [
 		telemetry.edmMode,
 		telemetry.targetKind,
+		telemetry.isMeasuring,
 		activeTargetPresets
 	]);
 	const handleSetEdmMode = (0, import_react.useCallback)((mode) => {
@@ -62601,7 +62673,7 @@ function App() {
 				onClick: () => setStationConfirmOpen(false),
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					onClick: (e) => e.stopPropagation(),
-					className: "w-full max-w-md rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
+					className: "w-full max-w-md md:max-w-lg rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "bg-gradient-to-r from-[#FEF9C3] via-[#FFFDF2] to-white border-b border-amber-300 px-4 py-3 flex items-center justify-between",
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {

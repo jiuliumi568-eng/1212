@@ -1520,7 +1520,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         </div>
       ) : (
         /* Scrollable Numeric Detail View (Pattern-A Warm Field Paper & Yellow Cards) */
-        <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-[#F6F5F0]">
+        <div className="flex-1 overflow-y-auto p-3 md:px-6 md:py-3 space-y-2.5 bg-[#F6F5F0]">
           {lastNotice && !obsResultModal && (
             <div
               className={`rounded-2xl border-2 px-3 py-2 flex items-center gap-1.5 text-xs font-extrabold ${
@@ -2427,7 +2427,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
               .join(' / ')}
           </div>
         )}
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-2 md:gap-3 md:max-w-5xl md:mx-auto">
           <button
             type="button"
             onClick={() => setIsContinuous((v) => !v)}
@@ -2496,7 +2496,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[88vh] flex flex-col"
+            className="w-full sm:max-w-sm md:max-w-lg rounded-t-2xl sm:rounded-xl bg-white text-slate-900 border border-slate-200 shadow-2xl overflow-hidden pb-safe max-h-[88vh] flex flex-col"
           >
             {/* Header matching Field-Pocket 条件 screen: [← 条件 OK] */}
             <div className="bg-[#FEF9C3] text-slate-950 border-b-2 border-[#CA8A04] px-2 py-2 flex items-center justify-between shrink-0">
@@ -2803,7 +2803,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
+            className="w-full max-w-xs md:max-w-lg rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
           >
             <div className="bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between">
               <span className="font-extrabold text-sm text-slate-950 flex items-center gap-1.5">
@@ -2887,7 +2887,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-xs rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
+            className="w-full max-w-xs md:max-w-lg rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
           >
             <div className="bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between">
               <span className="font-extrabold text-sm text-slate-950 flex items-center gap-1.5">
@@ -3006,7 +3006,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden pb-safe max-h-[85vh] flex flex-col"
+            className="w-full sm:max-w-sm md:max-w-lg rounded-t-2xl sm:rounded-2xl bg-white text-slate-900 border-2 border-[#EAB308] shadow-2xl overflow-hidden pb-safe max-h-[85vh] flex flex-col"
           >
             <div className="bg-[#FEF9C3] border-b-2 border-[#CA8A04] px-4 py-2.5 flex items-center justify-between shrink-0">
               <span className="font-extrabold text-sm text-slate-950 flex items-center gap-1.5">

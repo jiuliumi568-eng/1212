@@ -105,7 +105,7 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
   const cardSurfaceClass =
     'bg-white hover:bg-[#FEFCE8] border-slate-300 hover:border-[#EAB308]';
 
-  const unifiedIconClass = 'w-10 h-10 sm:w-11 sm:h-11 shrink-0';
+  const unifiedIconClass = 'w-10 h-10 sm:w-11 sm:h-11 md:w-12 md:h-12 lg:w-14 lg:h-14 shrink-0';
 
   const menuTiles: Array<{
     id: AppTab;
@@ -330,15 +330,15 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
         </div>
       )}
 
-      {/* Main Precision 12-Item Grid (3x4 Uniform Icon Sizes) */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 flex flex-col items-center justify-center">
-        <div className="w-full max-w-md space-y-2">
+      {/* Main Precision 12-Item Grid (3x4 phone / 4x3 tablet) */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 md:px-6 md:py-4 flex flex-col items-center justify-center">
+        <div className="w-full max-w-md md:max-w-5xl space-y-2 md:space-y-3">
           {/* 1-Click TS Bluetooth Connection Strip */}
           {onConnectTs && (
             <button
               type="button"
               onClick={onConnectTs}
-              className={`w-full min-h-[40px] px-2.5 py-1 rounded-xl border flex items-center justify-between gap-2 text-left transition-all active:scale-[0.99] shadow-2xs ${
+              className={`w-full min-h-[40px] md:min-h-[48px] px-2.5 md:px-4 py-1 rounded-xl border flex items-center justify-between gap-2 text-left transition-all active:scale-[0.99] shadow-2xs ${
                 isRealConnected
                   ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-500 text-emerald-950'
                   : isConnecting
@@ -354,7 +354,7 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
                 ) : (
                   <DockIconBluetooth className="w-5 h-5 shrink-0" />
                 )}
-                <span className="text-[11.5px] font-extrabold truncate">
+                <span className="text-[11.5px] md:text-[13.5px] font-extrabold truncate">
                   {isRealConnected
                     ? `接続済: ${
                         telemetry?.instrumentModel ||
@@ -368,7 +368,7 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
                 </span>
               </div>
               <span
-                className={`px-2.5 py-0.5 rounded-lg text-[11px] font-extrabold shrink-0 whitespace-nowrap border ${
+                className={`px-2.5 py-0.5 md:px-3 md:py-1 rounded-lg text-[11px] md:text-xs font-extrabold shrink-0 whitespace-nowrap border ${
                   isRealConnected
                     ? 'bg-emerald-600 border-emerald-700 text-white'
                     : 'bg-[#FACC15] border-[#B45309] text-slate-950'
@@ -379,22 +379,22 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
             </button>
           )}
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 md:grid-cols-4 gap-2 md:gap-3">
             {menuTiles.map((t) => (
               <button
                 key={t.id}
                 type="button"
                 onClick={() => onSelectTab(t.id)}
-                className={`group min-h-[86px] sm:min-h-[96px] rounded-2xl ${cardSurfaceClass} active:scale-[0.985] border px-1.5 py-2 flex flex-col items-center justify-center gap-1.5 transition-all duration-150 shadow-[0_2px_6px_rgba(15,23,42,0.06)]`}
+                className={`group min-h-[86px] sm:min-h-[96px] md:min-h-[118px] lg:min-h-[132px] rounded-2xl ${cardSurfaceClass} active:scale-[0.985] border px-1.5 py-2 md:px-3 md:py-3 flex flex-col items-center justify-center gap-1.5 md:gap-2 transition-all duration-150 shadow-[0_2px_6px_rgba(15,23,42,0.06)]`}
               >
                 <div className="flex items-center justify-center transition-transform duration-150 group-hover:scale-[1.06]">
                   {t.glyph}
                 </div>
                 <div className="text-center leading-tight w-full px-0.5">
-                  <div className="text-[12px] sm:text-[13px] font-extrabold text-slate-950 tracking-tight leading-tight truncate">
+                  <div className="text-[12px] sm:text-[13px] md:text-[15px] font-extrabold text-slate-950 tracking-tight leading-tight truncate">
                     {t.label}
                   </div>
-                  <div className="text-[9.5px] sm:text-[10px] font-mono font-bold tabular-nums text-slate-600 mt-0.5 leading-none truncate">
+                  <div className="text-[9.5px] sm:text-[10px] md:text-[11.5px] font-mono font-bold tabular-nums text-slate-600 mt-0.5 leading-none truncate">
                     {t.sub}
                   </div>
                 </div>
@@ -405,17 +405,17 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
       </div>
 
       {/* Bottom Resume Action Bar */}
-      <div className="px-2.5 py-1.5 bg-white border-t border-slate-300 shrink-0 pb-safe">
+      <div className="px-2.5 py-1.5 md:px-6 md:py-2 bg-white border-t border-slate-300 shrink-0 pb-safe">
         <button
           type="button"
           onClick={() => onSelectTab(resumeTab)}
-          className="w-full max-w-md mx-auto min-h-[42px] rounded-xl bg-[#FACC15] hover:bg-[#FDE047] active:bg-[#EAB308] text-slate-950 border-2 border-[#B45309] font-black text-[13px] flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] shadow-xs"
+          className="w-full max-w-md md:max-w-5xl mx-auto min-h-[42px] md:min-h-[50px] rounded-xl bg-[#FACC15] hover:bg-[#FDE047] active:bg-[#EAB308] text-slate-950 border-2 border-[#B45309] font-black text-[13px] md:text-[15px] flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] shadow-xs"
         >
           <span>前回の画面を開く</span>
-          <span className="text-[11.5px] font-bold text-slate-900">
+          <span className="text-[11.5px] md:text-[13.5px] font-bold text-slate-900">
             · {SCREEN_LABELS[resumeTab]}
           </span>
-          <ArrowRight className="w-3.5 h-3.5 text-slate-950" />
+          <ArrowRight className="w-3.5 h-3.5 md:w-4 md:h-4 text-slate-950" />
         </button>
       </div>
     </div>

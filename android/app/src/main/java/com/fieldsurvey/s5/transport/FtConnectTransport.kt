@@ -15,13 +15,16 @@ import android.os.Messenger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -144,7 +147,9 @@ class FtConnectTransport(
     @Volatile private var isJoystickActive: Boolean = false
     @Volatile private var isRotating: Boolean = false
     @Volatile private var isSearching: Boolean = false
-    @Volatile private var observeAborted: Boolean = false
+    @Volatile private var isObserving: Boolean = false
+    private val observeEpoch = AtomicLong(0L)
+    @Volatile private var lastTargetSwitchAtMs: Long = 0L
 
     // Cached FTConnect settings from MSG_GET_SETTING_PARAM_RESPONSE
     @Volatile private var cachedTargetType: Int = 0
@@ -191,7 +196,8 @@ class FtConnectTransport(
             isJoystickActive = false
             isRotating = false
             isSearching = false
-            observeAborted = true
+            isObserving = false
+            observeEpoch.incrementAndGet()
             pendingResponses.values.forEach { it.cancel() }
             pendingResponses.clear()
             requestToResponseMap.clear()
@@ -407,7 +413,8 @@ class FtConnectTransport(
                 isJoystickActive = false
                 isRotating = false
                 isSearching = false
-                observeAborted = true
+                isObserving = false
+                observeEpoch.incrementAndGet()
                 pendingResponses.values.forEach { it.cancel() }
                 pendingResponses.clear()
                 requestToResponseMap.clear()
@@ -693,113 +700,145 @@ class FtConnectTransport(
     }
 
     suspend fun stopObserve() {
-        observeAborted = true
+        observeEpoch.incrementAndGet()
+        isObserving = false
         pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.complete(
             Bundle().apply { putBoolean("aborted", true) }
         )
         if (isConnected) {
-            runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 700) }
+            val stopSent = runCatching {
+                requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 700)
+                true
+            }.getOrDefault(false)
+            if (!stopSent) {
+                runCatching { sendFireAndForget(MSG_OBSERVE_STOP, null) }
+            }
         }
+        isJoystickActive = false
+        activeJoystickDir = Int.MIN_VALUE
+        activeJoystickSpeed = Int.MIN_VALUE
     }
 
-    suspend fun observe(withDistance: Boolean): JSONObject = opMutex.withLock {
-        ensureConnected()
-        observeAborted = false
-        stopActiveJoystickLocked()
-        val what = if (withDistance) MSG_OBSERVE_VHSD else MSG_OBSERVE_VH
-        val fastMode = isTrackingSessionActive
-        if (!fastMode) {
-            emitJsonEvent("ft_log") {
-                put("message", "IPC TX OBSERVE what=$what (withDistance=$withDistance, targetType=$cachedTargetType, lockMode=$cachedTargetLockMode, monitoring=$isMonitoringActive)")
-            }
-            // Pause monitoring briefly so continuous angle polling does not collide with EDM shot
-            pauseMonitoringLocked()
-        }
-        val timeoutMs = if (fastMode) 7000L else 12000L
-        var retried = false
-        try {
-            if (observeAborted) {
+    suspend fun observe(withDistance: Boolean): JSONObject {
+        val myObserveEpoch = observeEpoch.get()
+        return opMutex.withLock {
+            ensureConnected()
+            if (observeEpoch.get() != myObserveEpoch) {
                 throw CancellationException("観測を中止しました")
             }
-            pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.cancel()
-            var res = try {
-                requestRaw(what, MSG_OBSERVE_RESPONSE, null, timeoutMs)
-            } catch (err: TimeoutCancellationException) {
-                if (observeAborted) {
-                    throw CancellationException("観測を中止しました")
-                }
+            stopActiveJoystickLocked()
+            val what = if (withDistance) MSG_OBSERVE_VHSD else MSG_OBSERVE_VH
+            if (cachedTargetType == 1 && isTrackingSessionActive) {
+                isTrackingSessionActive = false
+                isTrackingRpcStarted = false
+                runCatching { requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }
+                kotlinx.coroutines.delay(100)
+            }
+            val fastMode = isTrackingSessionActive
+            if (!fastMode) {
                 emitJsonEvent("ft_log") {
-                    put("message", "IPC OBSERVE what=$what タイムアウト(${timeoutMs}ms) -> STOP後に1回再試行")
+                    put("message", "IPC TX OBSERVE what=$what (withDistance=$withDistance, targetType=$cachedTargetType, lockMode=$cachedTargetLockMode, monitoring=$isMonitoringActive)")
                 }
-                runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
-                if (!withDistance) {
-                    throw IllegalStateException("FTConnect 測角応答タイムアウト")
-                }
-                retried = true
-                kotlinx.coroutines.delay(220)
-                if (observeAborted) throw CancellationException("観測を中止しました")
-                try {
-                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, 10000L)
-                } catch (_: TimeoutCancellationException) {
-                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
-                    if (observeAborted) throw CancellationException("観測を中止しました")
-                    throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
-                }
-            } catch (err: CancellationException) {
-                throw CancellationException("観測を中止しました")
-            } ?: throw IllegalStateException("FTConnect 観測応答タイムアウト (what=$what)")
-
-            if (observeAborted || res.getBoolean("aborted", false)) {
-                throw CancellationException("観測を中止しました")
+                // Pause monitoring briefly so continuous angle polling does not collide with EDM shot
+                pauseMonitoringLocked()
             }
-
-            var err = res.getString("error_message")
-            var haVal = readDoubleCompat(res, "observe_angle_h")
-            var vaVal = readDoubleCompat(res, "observe_angle_v")
-            var sdVal = readDoubleCompat(res, "observe_slant_distance")
-            var hasHa = haVal.isFinite()
-            var hasSd = sdVal.isFinite() && sdVal > 0.001
-
-            // Never mutate target_lock_mode or target_type during observe();
-            // if the first response returned without SD and without an instrument error (e.g. stale angle-only packet), retry once cleanly.
-            if (withDistance && !hasSd && !retried && err.isNullOrEmpty() && !observeAborted) {
-                runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }
-                kotlinx.coroutines.delay(200)
-                if (observeAborted) throw CancellationException("観測を中止しました")
-                res = try {
-                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, 10000L) ?: res
-                } catch (_: TimeoutCancellationException) {
-                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
-                    if (observeAborted) throw CancellationException("観測を中止しました")
-                    throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
-                }
-                if (observeAborted || res.getBoolean("aborted", false)) {
+            val sinceSwitch = System.currentTimeMillis() - lastTargetSwitchAtMs
+            if (lastTargetSwitchAtMs > 0L && sinceSwitch in 0L until 350L) {
+                kotlinx.coroutines.delay(350L - sinceSwitch)
+            }
+            val timeoutMs = if (fastMode) 7000L else if (cachedTargetType == 1) 15000L else 12000L
+            val retryTimeoutMs = if (cachedTargetType == 1) 13000L else 10000L
+            var retried = false
+            isObserving = true
+            try {
+                if (observeEpoch.get() != myObserveEpoch) {
                     throw CancellationException("観測を中止しました")
                 }
-                err = res.getString("error_message")
-                haVal = readDoubleCompat(res, "observe_angle_h")
-                vaVal = readDoubleCompat(res, "observe_angle_v")
-                sdVal = readDoubleCompat(res, "observe_slant_distance")
-                hasHa = haVal.isFinite()
-                hasSd = sdVal.isFinite() && sdVal > 0.001
-            }
+                pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.cancel()
+                var res = try {
+                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, timeoutMs)
+                } catch (_: TimeoutCancellationException) {
+                    if (observeEpoch.get() != myObserveEpoch) {
+                        throw CancellationException("観測を中止しました")
+                    }
+                    emitJsonEvent("ft_log") {
+                        put("message", "IPC OBSERVE what=$what タイムアウト(${timeoutMs}ms) -> STOP後に1回再試行")
+                    }
+                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                    if (!withDistance) {
+                        throw IllegalStateException("FTConnect 測角応答タイムアウト")
+                    }
+                    retried = true
+                    kotlinx.coroutines.delay(220)
+                    if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
+                    try {
+                        requestRaw(what, MSG_OBSERVE_RESPONSE, null, retryTimeoutMs)
+                    } catch (_: TimeoutCancellationException) {
+                        runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                        if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
+                        throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
+                    }
+                } catch (_: CancellationException) {
+                    throw CancellationException("観測を中止しました")
+                } ?: throw IllegalStateException("FTConnect 観測応答タイムアウト (what=$what)")
 
-            if (!err.isNullOrEmpty()) {
-                throw IllegalStateException(err)
-            }
-            if (withDistance && !hasSd) {
-                throw IllegalStateException("FTConnect 測距値(SD)を取得できませんでした")
-            }
+                if (observeEpoch.get() != myObserveEpoch || res.getBoolean("aborted", false)) {
+                    throw CancellationException("観測を中止しました")
+                }
 
-            return@withLock JSONObject().apply {
-                if (hasHa) put("haRad", haVal)
-                if (vaVal.isFinite()) put("vaRad", vaVal)
-                if (hasSd) put("sd", sdVal)
-                if (res.containsKey("auto_lock_state")) put("prismLocked", res.getBoolean("auto_lock_state"))
-                res.getString("battery_state")?.toIntOrNull()?.let { put("batteryPct", it) }
+                var err = res.getString("error_message")
+                var haVal = readDoubleCompat(res, "observe_angle_h")
+                var vaVal = readDoubleCompat(res, "observe_angle_v")
+                var sdVal = readDoubleCompat(res, "observe_slant_distance")
+                var hasHa = haVal.isFinite()
+                var hasSd = sdVal.isFinite() && sdVal > 0.001
+
+                // Never mutate target_lock_mode or target_type during observe();
+                // if the first response returned without SD and without an instrument error (e.g. stale angle-only packet), retry once cleanly.
+                if (withDistance && !hasSd && !retried && err.isNullOrEmpty() && observeEpoch.get() == myObserveEpoch) {
+                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }
+                    kotlinx.coroutines.delay(200)
+                    if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
+                    res = try {
+                        requestRaw(what, MSG_OBSERVE_RESPONSE, null, retryTimeoutMs) ?: res
+                    } catch (_: TimeoutCancellationException) {
+                        runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                        if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
+                        throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
+                    }
+                    if (observeEpoch.get() != myObserveEpoch || res.getBoolean("aborted", false)) {
+                        throw CancellationException("観測を中止しました")
+                    }
+                    err = res.getString("error_message")
+                    haVal = readDoubleCompat(res, "observe_angle_h")
+                    vaVal = readDoubleCompat(res, "observe_angle_v")
+                    sdVal = readDoubleCompat(res, "observe_slant_distance")
+                    hasHa = haVal.isFinite()
+                    hasSd = sdVal.isFinite() && sdVal > 0.001
+                }
+
+                if (!err.isNullOrEmpty()) {
+                    throw IllegalStateException(err)
+                }
+                if (withDistance && !hasSd) {
+                    throw IllegalStateException("FTConnect 測距値(SD)を取得できませんでした")
+                }
+
+                return@withLock JSONObject().apply {
+                    if (hasHa) put("haRad", haVal)
+                    if (vaVal.isFinite()) put("vaRad", vaVal)
+                    if (hasSd) put("sd", sdVal)
+                    if (res.containsKey("auto_lock_state")) put("prismLocked", res.getBoolean("auto_lock_state"))
+                    res.getString("battery_state")?.toIntOrNull()?.let { put("batteryPct", it) }
+                }
+            } finally {
+                isObserving = false
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(1200) {
+                        resumeMonitoringLocked()
+                    }
+                }
             }
-        } finally {
-            resumeMonitoringLocked()
         }
     }
 
@@ -1013,9 +1052,9 @@ class FtConnectTransport(
             if (joystickStopEpoch.get() != stopEpochAtEntry || joystickStartEpoch.get() != myStartEpoch) {
                 return@withLock false
             }
-            if (opMutex.isLocked) {
+            if (isObserving || isRotating || isSearching) {
                 emitJsonEvent("ft_log") {
-                    put("message", "IPC JOYSTICK skipped while operation busy (dir=$direction speed=$clampedSpeed)")
+                    put("message", "IPC JOYSTICK skipped while operation busy (obs=$isObserving rot=$isRotating search=$isSearching dir=$direction speed=$clampedSpeed)")
                 }
                 return@withLock false
             }
@@ -1139,8 +1178,9 @@ class FtConnectTransport(
         pauseMonitoringLocked()
         try {
             val resolvedTargetId = if (activeTargetId > 0) activeTargetId else cachedActiveTargetId
+            var appliedTargetId = resolvedTargetId
             var effectiveLockMode = if (targetType == 1) 0 else (targetLockMode ?: cachedTargetLockMode)
-            if (targetType == 1 && cachedTargetLockMode != 0) {
+            if (targetType == 1 && (cachedTargetLockMode != 0 || cachedTargetType != 1)) {
                 val lockRes = runCatching {
                     requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
                         putInt("target_lock_mode", 0)
@@ -1150,6 +1190,7 @@ class FtConnectTransport(
                     cachedTargetLockMode = 0
                 }
                 effectiveLockMode = 0
+                kotlinx.coroutines.delay(120)
             }
 
             emitJsonEvent("ft_log") {
@@ -1159,10 +1200,10 @@ class FtConnectTransport(
                 )
             }
 
-            suspend fun sendSettingParam(tType: Int, lMode: Int): Bundle? {
+            suspend fun sendSettingParam(tType: Int, lMode: Int, tId: Int = resolvedTargetId): Bundle? {
                 return requestRaw(MSG_SET_SETTING_PARAM, MSG_SET_SETTING_PARAM_RESPONSE, Bundle().apply {
                     putInt("target_type", tType)
-                    putInt("active_target_id", resolvedTargetId)
+                    putInt("active_target_id", tId)
                     putBoolean("use_laser", useLaser)
                     putBoolean("guide_light", guideLight)
                     putInt("target_lock_mode", lMode)
@@ -1170,10 +1211,33 @@ class FtConnectTransport(
             }
 
             var appliedTargetType = targetType
-            var res = sendSettingParam(targetType, effectiveLockMode)
+            var res = sendSettingParam(targetType, effectiveLockMode, resolvedTargetId)
                 ?: throw IllegalStateException("FTConnect ターゲット/レーザー設定タイムアウト")
             var ok = res.getBoolean("set_parameter_result", false)
             var err = res.getString("error_message")
+
+            emitJsonEvent("ft_log") {
+                put("message", "IPC RX SET_SETTING_PARAM ok=$ok targetType=$targetType ${summarizeBundle(res)}")
+            }
+
+            // DR (non-prism) fallback: retry with active_target_id = 0 when a prism target id is rejected
+            if (!ok && targetType == 1 && resolvedTargetId != 0) {
+                val drRetryRes = sendSettingParam(1, 0, 0)
+                if (drRetryRes != null) {
+                    emitJsonEvent("ft_log") {
+                        put("message", "IPC RX SET_SETTING_PARAM(DR targetId=0) ${summarizeBundle(drRetryRes)}")
+                    }
+                    if (drRetryRes.getBoolean("set_parameter_result", false)) {
+                        appliedTargetType = 1
+                        appliedTargetId = 0
+                        effectiveLockMode = 0
+                        ok = true
+                        err = null
+                    } else {
+                        err = drRetryRes.getString("error_message") ?: err
+                    }
+                }
+            }
 
             // Reflective sheet fallback: try manual lock (0) or standard targetType=0 if rejected
             if (!ok && targetType == 2) {
@@ -1187,12 +1251,12 @@ class FtConnectTransport(
                         effectiveLockMode = 0
                         cachedTargetLockMode = 0
                     }
-                    res = sendSettingParam(2, effectiveLockMode) ?: res
+                    res = sendSettingParam(2, effectiveLockMode, resolvedTargetId) ?: res
                     ok = res.getBoolean("set_parameter_result", false)
                     err = res.getString("error_message")
                 }
                 if (!ok) {
-                    val fallbackRes = sendSettingParam(0, effectiveLockMode)
+                    val fallbackRes = sendSettingParam(0, effectiveLockMode, resolvedTargetId)
                     if (fallbackRes?.getBoolean("set_parameter_result", false) == true) {
                         appliedTargetType = 0
                         ok = true
@@ -1203,10 +1267,11 @@ class FtConnectTransport(
 
             if (ok) {
                 cachedTargetType = appliedTargetType
-                cachedActiveTargetId = resolvedTargetId
+                cachedActiveTargetId = appliedTargetId
                 cachedUseLaser = useLaser
                 cachedGuideLight = guideLight
                 cachedTargetLockMode = effectiveLockMode
+                lastTargetSwitchAtMs = System.currentTimeMillis()
             } else {
                 throw IllegalStateException(
                     if (!err.isNullOrEmpty()) err else "FTConnect ターゲット/レーザー設定が拒否されました"
@@ -1215,7 +1280,7 @@ class FtConnectTransport(
             return@withLock JSONObject().apply {
                 put("ok", ok)
                 put("targetType", appliedTargetType)
-                put("activeTargetId", resolvedTargetId)
+                put("activeTargetId", appliedTargetId)
                 put("useLaser", useLaser)
                 put("guideLight", guideLight)
                 put("targetLockMode", cachedTargetLockMode)
@@ -1331,7 +1396,8 @@ class FtConnectTransport(
         activeJoystickSpeed = Int.MIN_VALUE
         isRotating = false
         isSearching = false
-        observeAborted = true
+        isObserving = false
+        observeEpoch.incrementAndGet()
         if (serviceBound && serviceMessenger != null) {
             if (wasConnected) {
                 runCatching { requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 1000) }

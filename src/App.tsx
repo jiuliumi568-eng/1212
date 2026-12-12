@@ -1050,6 +1050,7 @@ export default function App() {
       edmMode: telemetry.edmMode,
       targetKind: telemetry.targetKind,
     };
+    if (telemetry.isMeasuring) return;
     if (!hwChanged) return;
 
     const {selectedPrism: curPrism, ht: curHt, htUnset: curHtUnset} = latestSelectionRef.current;
@@ -1103,7 +1104,7 @@ export default function App() {
         setHtUnset(false);
       }
     }
-  }, [telemetry.edmMode, telemetry.targetKind, activeTargetPresets]);
+  }, [telemetry.edmMode, telemetry.targetKind, telemetry.isMeasuring, activeTargetPresets]);
 
   const handleSetEdmMode = useCallback(
     (mode: EdmMode) => {
@@ -4143,7 +4144,7 @@ export default function App() {
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
+            className="w-full max-w-md md:max-w-lg rounded-2xl bg-white text-slate-950 border-2 border-[#EAB308] shadow-2xl overflow-hidden"
           >
             <div className="bg-gradient-to-r from-[#FEF9C3] via-[#FFFDF2] to-white border-b border-amber-300 px-4 py-3 flex items-center justify-between">
               <div className="flex items-center gap-2 font-extrabold text-sm text-slate-950">
