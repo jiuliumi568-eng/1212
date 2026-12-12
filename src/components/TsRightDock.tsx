@@ -136,8 +136,10 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
     }
   });
   const activeJogHoldRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
   const jogHoldStartedAtRef = useRef(0);
   const jogReleaseTimerRef = useRef<number | null>(null);
+  const stopButtonJogRef = useRef<(pointerId?: number) => void>(() => {});
 
   const jogSpeed =
     slewMode === 'fine'
@@ -185,8 +187,12 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
     vaSpeed: number,
     fallbackHa: number,
     fallbackVa: number,
-    level: 1 | 2 | 3 = jogSpeed.level
+    level: 1 | 2 | 3 = jogSpeed.level,
+    pointerId?: number
   ) => {
+    if (pointerId !== undefined) {
+      activePointerIdRef.current = pointerId;
+    }
     const effHaSpeed = slewPerspective === 'mirror' ? -haSpeed : haSpeed;
     const effFallbackHa = slewPerspective === 'mirror' ? -fallbackHa : fallbackHa;
     if (onStartJog) {
@@ -202,7 +208,15 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
     }
   };
 
-  const stopButtonJog = () => {
+  const stopButtonJog = (pointerId?: number) => {
+    if (
+      pointerId !== undefined &&
+      activePointerIdRef.current !== null &&
+      pointerId !== activePointerIdRef.current
+    ) {
+      return;
+    }
+    activePointerIdRef.current = null;
     if (!activeJogHoldRef.current) return;
     activeJogHoldRef.current = false;
     const elapsed = Date.now() - jogHoldStartedAtRef.current;
@@ -215,6 +229,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
       onStopServo?.();
     }
   };
+  stopButtonJogRef.current = stopButtonJog;
 
   useEffect(() => {
     if (activeModal !== 'slew') return;
@@ -229,16 +244,21 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
     } catch {
       // ignore
     }
-    const handleGlobalUp = () => {
-      stopButtonJog();
+    const handleGlobalUp = (e: PointerEvent) => {
+      stopButtonJogRef.current(e.pointerId);
+    };
+    const handleForceStop = () => {
+      stopButtonJogRef.current();
     };
     window.addEventListener('pointerup', handleGlobalUp);
     window.addEventListener('pointercancel', handleGlobalUp);
+    window.addEventListener('blur', handleForceStop);
     return () => {
       window.removeEventListener('pointerup', handleGlobalUp);
       window.removeEventListener('pointercancel', handleGlobalUp);
+      window.removeEventListener('blur', handleForceStop);
     };
-  });
+  }, [activeModal]);
 
   const toggleInvertVa = () => {
     setInvertVa((prev) => {
@@ -1139,12 +1159,17 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                   type="button"
                   onPointerDown={(e) => {
                     e.preventDefault();
-                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    try {
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                    } catch {
+                      // ignore on WebViews that reject pointer capture
+                    }
                     const sign = invertVa ? 1 : -1;
-                    beginButtonJog(0, sign * jogSpeed.va, 0, sign * 10);
+                    beginButtonJog(0, sign * jogSpeed.va, 0, sign * 10, jogSpeed.level, e.pointerId);
                   }}
-                  onPointerUp={stopButtonJog}
-                  onPointerCancel={stopButtonJog}
+                  onPointerUp={(e) => stopButtonJog(e.pointerId)}
+                  onPointerCancel={(e) => stopButtonJog(e.pointerId)}
+                  onContextMenu={(e) => e.preventDefault()}
                   className="min-h-[48px] rounded-lg bg-slate-800 active:bg-[#CA8A04] text-white font-bold flex items-center justify-center gap-1 select-none touch-none"
                 >
                   <ArrowUp className="w-4 h-4" /> 上
@@ -1160,11 +1185,16 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                   type="button"
                   onPointerDown={(e) => {
                     e.preventDefault();
-                    e.currentTarget.setPointerCapture?.(e.pointerId);
-                    beginButtonJog(-jogSpeed.ha, 0, -15, 0);
+                    try {
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                    } catch {
+                      // ignore on WebViews that reject pointer capture
+                    }
+                    beginButtonJog(-jogSpeed.ha, 0, -15, 0, jogSpeed.level, e.pointerId);
                   }}
-                  onPointerUp={stopButtonJog}
-                  onPointerCancel={stopButtonJog}
+                  onPointerUp={(e) => stopButtonJog(e.pointerId)}
+                  onPointerCancel={(e) => stopButtonJog(e.pointerId)}
+                  onContextMenu={(e) => e.preventDefault()}
                   className="min-h-[48px] rounded-lg bg-slate-800 active:bg-[#CA8A04] text-white font-bold flex items-center justify-center gap-1 select-none touch-none"
                 >
                   <ArrowLeft className="w-4 h-4" /> 左
@@ -1206,11 +1236,16 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                   type="button"
                   onPointerDown={(e) => {
                     e.preventDefault();
-                    e.currentTarget.setPointerCapture?.(e.pointerId);
-                    beginButtonJog(jogSpeed.ha, 0, 15, 0);
+                    try {
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                    } catch {
+                      // ignore on WebViews that reject pointer capture
+                    }
+                    beginButtonJog(jogSpeed.ha, 0, 15, 0, jogSpeed.level, e.pointerId);
                   }}
-                  onPointerUp={stopButtonJog}
-                  onPointerCancel={stopButtonJog}
+                  onPointerUp={(e) => stopButtonJog(e.pointerId)}
+                  onPointerCancel={(e) => stopButtonJog(e.pointerId)}
+                  onContextMenu={(e) => e.preventDefault()}
                   className="min-h-[48px] rounded-lg bg-slate-800 active:bg-[#CA8A04] text-white font-bold flex items-center justify-center gap-1 select-none touch-none"
                 >
                   右 <ArrowRight className="w-4 h-4" />
@@ -1226,12 +1261,17 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                   type="button"
                   onPointerDown={(e) => {
                     e.preventDefault();
-                    e.currentTarget.setPointerCapture?.(e.pointerId);
+                    try {
+                      e.currentTarget.setPointerCapture?.(e.pointerId);
+                    } catch {
+                      // ignore on WebViews that reject pointer capture
+                    }
                     const sign = invertVa ? -1 : 1;
-                    beginButtonJog(0, sign * jogSpeed.va, 0, sign * 10);
+                    beginButtonJog(0, sign * jogSpeed.va, 0, sign * 10, jogSpeed.level, e.pointerId);
                   }}
-                  onPointerUp={stopButtonJog}
-                  onPointerCancel={stopButtonJog}
+                  onPointerUp={(e) => stopButtonJog(e.pointerId)}
+                  onPointerCancel={(e) => stopButtonJog(e.pointerId)}
+                  onContextMenu={(e) => e.preventDefault()}
                   className="min-h-[48px] rounded-lg bg-slate-800 active:bg-[#CA8A04] text-white font-bold flex items-center justify-center gap-1 select-none touch-none"
                 >
                   <ArrowDown className="w-4 h-4" /> 下

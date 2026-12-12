@@ -359,6 +359,7 @@ export interface AndroidS5BridgeApi {
   ftConnectSearch?: (requestId: string, hRangeDeg: number, vRangeDeg: number) => void;
   ftConnectTurnTo?: (requestId: string, haRad: number, vaRad: number) => void;
   ftConnectTurnBy?: (requestId: string, deltaHaRad: number, deltaVaRad: number) => void;
+  ftConnectTurnByNoUnlock?: (requestId: string, deltaHaRad: number, deltaVaRad: number) => void;
   ftConnectJoystick?: (direction: number, speed: number) => void;
   ftConnectStop?: () => void;
   ftConnectStopSearch?: () => void;
@@ -429,6 +430,9 @@ export class TrimbleS5Driver {
   private simJogTimer: number | null = null;
   private discreteJogStopTimer: number | null = null;
   private jogWatchdogTimer: number | null = null;
+  private jogKeepAliveTimer: number | null = null;
+  private ftJogKeepAliveTimer: number | null = null;
+  private lastFtMonitoringAt = 0;
   private streamRxCount = 0;
   private s5ResponseCount = 0;
   private slewLoopToken = 0;
@@ -474,6 +478,7 @@ export class TrimbleS5Driver {
   private simSearchResolve: (() => void) | null = null;
   private activeFtSearchReqId: string | null = null;
   private ftConnectSettingsSyncUntil = 0;
+  private ftInitialSettingsApplied = false;
   private edmConfigSynced = false;
   private preDrTrackingMode: TrackingMode | null = null;
   private jogHoldSeq = 0;
@@ -490,7 +495,12 @@ export class TrimbleS5Driver {
     startVa: number;
     startFace: 1 | 2;
     startedAt: number;
-    correctionsDone: number;
+    lastHa: number;
+    lastVa: number;
+    lastMoveAt: number;
+    hasMoved: boolean;
+    speedBumped: boolean;
+    lastResendAt: number;
   } | null = null;
 
   private static isTiltErrorMessage(msg: string): boolean {
@@ -575,6 +585,20 @@ export class TrimbleS5Driver {
     return this.mode;
   }
 
+  private static isValidDistinctJoystickCodes(
+    up: number,
+    down: number,
+    left: number,
+    right: number
+  ): boolean {
+    const codes = [up, down, left, right];
+    if (!codes.every((c) => Number.isInteger(c) && c >= 0 && c <= 4)) return false;
+    if (new Set(codes).size !== 4) return false;
+    const allZeroBased = codes.every((c) => c >= 0 && c <= 3);
+    const allOneBased = codes.every((c) => c >= 1 && c <= 4);
+    return allZeroBased || allOneBased;
+  }
+
   private static loadFtJoystickConfig(): FtJoystickConfig {
     const fallback: FtJoystickConfig = {
       ...FT_JOYSTICK_PRESETS[0].config,
@@ -589,29 +613,34 @@ export class TrimbleS5Driver {
         typeof p?.down === 'number' &&
         typeof p?.left === 'number' &&
         typeof p?.right === 'number' &&
+        TrimbleS5Driver.isValidDistinctJoystickCodes(p.up, p.down, p.left, p.right) &&
         Array.isArray(p?.speedLevels) &&
         p.speedLevels.length === 3
       ) {
-        return {
-          presetId:
-            p.presetId === '0123_udlr' ||
-            p.presetId === '0123_lrud' ||
-            p.presetId === '1234_udlr' ||
-            p.presetId === '1234_lrud'
-              ? p.presetId
-              : 'custom',
-          up: p.up,
-          down: p.down,
-          left: p.left,
-          right: p.right,
-          speedLevels: [
-            Number(p.speedLevels[0]) || 0,
-            Number(p.speedLevels[1]) || 1,
-            Number(p.speedLevels[2]) || 2,
-          ],
-          calibrated: Boolean(p.calibrated),
-        };
+        const s0 = Math.max(0, Math.min(3, Math.round(Number(p.speedLevels[0]) || 0)));
+        const s1 = Math.max(0, Math.min(3, Math.round(Number(p.speedLevels[1]) || 1)));
+        const s2 = Math.max(0, Math.min(3, Math.round(Number(p.speedLevels[2]) || 2)));
+        const isLegacyUncalibratedCustom = p.presetId === 'custom' && !p.calibrated;
+        if (!isLegacyUncalibratedCustom) {
+          return {
+            presetId:
+              p.presetId === '0123_udlr' ||
+              p.presetId === '0123_lrud' ||
+              p.presetId === '1234_udlr' ||
+              p.presetId === '1234_lrud'
+                ? p.presetId
+                : 'custom',
+            up: p.up,
+            down: p.down,
+            left: p.left,
+            right: p.right,
+            speedLevels: [s0, s1, s2],
+            calibrated: Boolean(p.calibrated),
+          };
+        }
       }
+      // Clear previously corrupted duplicate/mixed-base mapping automatically
+      localStorage.removeItem(FT_JOYSTICK_CALIB_STORAGE_KEY);
     } catch {
       // ignore storage error
     }
@@ -619,6 +648,9 @@ export class TrimbleS5Driver {
   }
 
   private saveFtJoystickConfig(cfg: FtJoystickConfig): void {
+    if (!TrimbleS5Driver.isValidDistinctJoystickCodes(cfg.up, cfg.down, cfg.left, cfg.right)) {
+      return;
+    }
     this.ftJoystickConfig = {
       ...cfg,
       speedLevels: [...cfg.speedLevels] as [number, number, number],
@@ -711,169 +743,69 @@ export class TrimbleS5Driver {
     return {dir: null, absMoveDeg, dHaDeg, physDownDeg};
   }
 
-  private resolveNextFtJoystickCandidate(
-    intendedDir: 'up' | 'down' | 'left' | 'right'
-  ): FtJoystickConfig | null {
-    // 1. Check if an observed code already corresponds to intendedDir
-    for (const [code, dir] of this.ftObservedCodeMap.entries()) {
-      if (dir === intendedDir) {
-        const next: FtJoystickConfig = {
-          ...this.ftJoystickConfig,
-          [intendedDir]: code,
-          speedLevels: [...this.ftJoystickConfig.speedLevels] as [number, number, number],
-        };
-        next.presetId = this.matchFtPresetId(next.up, next.down, next.left, next.right);
-        return next;
-      }
-    }
-
-    // 2. Match any standard preset consistent with all observed codes so far
-    for (const preset of FT_JOYSTICK_PRESETS) {
-      let consistent = true;
-      for (const [code, dir] of this.ftObservedCodeMap.entries()) {
-        if (preset.config[dir] !== code) {
-          consistent = false;
-          break;
-        }
-      }
-      if (consistent && preset.config[intendedDir] !== this.ftJoystickConfig[intendedDir]) {
-        return {
-          ...preset.config,
-          speedLevels: [...this.ftJoystickConfig.speedLevels] as [number, number, number],
-          calibrated: false,
-        };
-      }
-    }
-
-    // 3. Pick any candidate code in [0, 1, 2, 3, 4] not yet observed as a different direction
-    for (const code of [0, 1, 2, 3, 4]) {
-      if (code === this.ftJoystickConfig[intendedDir]) continue;
-      const seen = this.ftObservedCodeMap.get(code);
-      if (!seen || seen === intendedDir) {
-        const next: FtJoystickConfig = {
-          ...this.ftJoystickConfig,
-          [intendedDir]: code,
-          speedLevels: [...this.ftJoystickConfig.speedLevels] as [number, number, number],
-          presetId: 'custom',
-        };
-        return next;
-      }
-    }
-    return null;
-  }
-
   private checkFtJogDirectionFeedback() {
     if (this.mode !== 'android_ftconnect' || this.ftCalibrating) return;
     const mon = this.activeFtJogMonitor;
     if (!mon || !this.jogHoldWanted) return;
 
-    const elapsed = Date.now() - mon.startedAt;
-    if (elapsed < 260) return;
-
-    const {dir: actualDir, absMoveDeg, dHaDeg, physDownDeg} = this.classifyDeltaDirection(
-      mon.startHa,
-      mon.startVa,
-      mon.startFace,
-      this.telemetry.haRad,
-      this.telemetry.vaRad,
-      0.28
-    );
-
-    if (actualDir) {
-      this.ftObservedCodeMap.set(mon.sentCode, actualDir);
-      if (actualDir === mon.intendedDir) {
-        this.activeFtJogMonitor = null;
-        if (!this.ftJoystickConfig.calibrated && this.ftObservedCodeMap.size >= 2) {
-          const allMatch = (['up', 'down', 'left', 'right'] as const).every(
-            (d) =>
-              this.ftObservedCodeMap.get(this.ftJoystickConfig[d]) === undefined ||
-              this.ftObservedCodeMap.get(this.ftJoystickConfig[d]) === d
-          );
-          if (allMatch) {
-            this.saveFtJoystickConfig({...this.ftJoystickConfig, calibrated: true});
-          }
-        }
-        return;
-      }
-
-      // Wrong axis or wrong sign detected in real time! Stop and self-correct.
-      const bridge = getAndroidBridge();
-      bridge?.ftConnectStop?.();
-      this.ftJoystickConfig[actualDir] = mon.sentCode;
-      const nextCandidate = this.resolveNextFtJoystickCandidate(mon.intendedDir);
-      this.log(
-        'SYS',
-        `FTConnect 旋回方向不一致を検出 (意図=${mon.intendedDir}, 実動=${actualDir}, dir=${mon.sentCode}, ΔHA=${dHaDeg.toFixed(2)}°, ΔVA=${physDownDeg.toFixed(2)}°)`
-      );
-
-      if (nextCandidate && mon.correctionsDone < 2 && this.jogHoldWanted) {
-        this.saveFtJoystickConfig(nextCandidate);
-        const nextCode = nextCandidate[mon.intendedDir];
-        const nextSpeed = nextCandidate.speedLevels[mon.speedTier - 1];
-        mon.sentCode = nextCode;
-        mon.speedVal = nextSpeed;
-        mon.startHa = this.telemetry.haRad;
-        mon.startVa = this.telemetry.vaRad;
-        mon.startFace = this.telemetry.face;
-        mon.startedAt = Date.now();
-        mon.correctionsDone += 1;
-        bridge?.ftConnectJoystick?.(nextCode, nextSpeed);
-        this.telemetry.lastWarning = `旋回方向を自動補正しました (${mon.intendedDir} -> dir=${nextCode})`;
-        this.log('TX', `FTConnect 旋回自動補正再送 (dir=${nextCode}, speed=${nextSpeed})`);
-        this.emitTelemetry();
-      } else {
-        this.activeFtJogMonitor = null;
-        this.jogHoldWanted = false;
-        this.telemetry.isSlewing = false;
-        this.telemetry.lastWarning =
-          'FTConnect 旋回方向が一致しませんでした。「方向自動チェック」を実行してください';
-        this.emitTelemetry();
-      }
+    const now = Date.now();
+    const stepHaDeg = Math.abs((signedAngleDiffRad(this.telemetry.haRad, mon.lastHa) * 180) / Math.PI);
+    const stepVaDeg = Math.abs((signedAngleDiffRad(this.telemetry.vaRad, mon.lastVa) * 180) / Math.PI);
+    if (Math.max(stepHaDeg, stepVaDeg) >= 0.03) {
+      mon.lastHa = this.telemetry.haRad;
+      mon.lastVa = this.telemetry.vaRad;
+      mon.lastMoveAt = now;
+      mon.hasMoved = true;
       return;
     }
 
-    // No motion detected after ~950ms (for example invalid speed=0 or invalid dir=4)
-    if (elapsed >= 950 && absMoveDeg < 0.08) {
-      const f1VaDeg =
-        ((this.telemetry.face === 1 ? this.telemetry.vaRad : Math.PI * 2 - this.telemetry.vaRad) *
-          180) /
-        Math.PI;
-      const nearLimit =
-        (mon.intendedDir === 'up' && f1VaDeg < 10) ||
-        (mon.intendedDir === 'down' && f1VaDeg > 170);
-      if (nearLimit) {
-        this.activeFtJogMonitor = null;
-        return;
+    const f1VaDeg =
+      ((this.telemetry.face === 1 ? this.telemetry.vaRad : Math.PI * 2 - this.telemetry.vaRad) *
+        180) /
+      Math.PI;
+    const nearLimit =
+      (mon.intendedDir === 'up' && f1VaDeg < 8) ||
+      (mon.intendedDir === 'down' && f1VaDeg > 172);
+    if (nearLimit) return;
+
+    const bridge = getAndroidBridge();
+
+    // Only react when fresh monitoring telemetry confirms the servo is actually stationary;
+    // if FTConnect temporarily pauses monitoring broadcasts while spinning, never interrupt rotation.
+    const hasFreshMonitoringSinceStart = this.lastFtMonitoringAt > mon.startedAt + 200;
+    const hasFreshMonitoringSinceStop = this.lastFtMonitoringAt > mon.lastMoveAt + 480;
+
+    // Non-destructive speed=0 recovery if the uncalibrated TS ignores speed level 0
+    if (
+      !mon.hasMoved &&
+      !mon.speedBumped &&
+      mon.speedVal === 0 &&
+      hasFreshMonitoringSinceStart &&
+      now - mon.startedAt >= 750
+    ) {
+      mon.speedBumped = true;
+      mon.speedVal = 1;
+      mon.lastResendAt = now;
+      if (!this.ftJoystickConfig.calibrated && this.ftJoystickConfig.speedLevels[0] === 0) {
+        this.saveFtJoystickConfig({
+          ...this.ftJoystickConfig,
+          speedLevels: [1, 2, 3],
+        });
       }
-      const bridge = getAndroidBridge();
-      bridge?.ftConnectStop?.();
-      if (!this.ftJoystickConfig.calibrated && mon.correctionsDone < 1 && this.jogHoldWanted) {
-        if (mon.speedVal === 0 && this.ftJoystickConfig.speedLevels[0] === 0) {
-          const bumped: FtJoystickConfig = {
-            ...this.ftJoystickConfig,
-            speedLevels: [1, 2, 3],
-          };
-          this.saveFtJoystickConfig(bumped);
-          mon.speedVal = bumped.speedLevels[mon.speedTier - 1];
-          mon.startedAt = Date.now();
-          mon.correctionsDone += 1;
-          bridge?.ftConnectJoystick?.(mon.sentCode, mon.speedVal);
-          this.log('TX', `FTConnect 速度0無応答のため [1/2/3] へ切替再送 (dir=${mon.sentCode}, speed=${mon.speedVal})`);
-          return;
-        }
-        const nextCandidate = this.resolveNextFtJoystickCandidate(mon.intendedDir);
-        if (nextCandidate) {
-          this.saveFtJoystickConfig(nextCandidate);
-          const nextCode = nextCandidate[mon.intendedDir];
-          mon.sentCode = nextCode;
-          mon.startedAt = Date.now();
-          mon.correctionsDone += 1;
-          bridge?.ftConnectJoystick?.(nextCode, mon.speedVal);
-          this.log('TX', `FTConnect 無応答のため dir=${nextCode} へ切替再送`);
-          return;
-        }
-      }
-      this.activeFtJogMonitor = null;
+      bridge?.ftConnectJoystick?.(mon.sentCode, 1);
+      this.log('TX', `FTConnect 速度0無応答のため speed=1 で再送 (dir=${mon.sentCode})`);
+      return;
+    }
+
+    // Keep continuous rotation alive if FTConnect finished a timed burst while the user is still holding
+    if (
+      mon.hasMoved &&
+      hasFreshMonitoringSinceStop &&
+      now - mon.lastMoveAt >= 480 &&
+      now - mon.lastResendAt >= 520
+    ) {
+      mon.lastResendAt = now;
+      bridge?.ftConnectJoystick?.(mon.sentCode, mon.speedVal);
     }
   }
 
@@ -1011,10 +943,17 @@ export class TrimbleS5Driver {
       fillDir('left');
       fillDir('right');
 
-      const up = discovered.up ?? this.ftJoystickConfig.up;
-      const down = discovered.down ?? this.ftJoystickConfig.down;
-      const left = discovered.left ?? this.ftJoystickConfig.left;
-      const right = discovered.right ?? this.ftJoystickConfig.right;
+      const up = discovered.up ?? pool[0];
+      const down = discovered.down ?? pool[1];
+      const left = discovered.left ?? pool[2];
+      const right = discovered.right ?? pool[3];
+      if (!TrimbleS5Driver.isValidDistinctJoystickCodes(up, down, left, right)) {
+        return {
+          ok: false,
+          config: this.getFtJoystickConfig(),
+          message: '方向コードを一意に特定できませんでした。手動でプリセットを選択してください',
+        };
+      }
       const cfg: FtJoystickConfig = {
         presetId: this.matchFtPresetId(up, down, left, right),
         up,
@@ -1364,7 +1303,7 @@ export class TrimbleS5Driver {
           this.telemetry.vaRad = normalizeRad(va);
           this.telemetry.face = this.telemetry.vaRad >= Math.PI ? 2 : 1;
         }
-        if (sd !== undefined) {
+        if (sd !== undefined && Number.isFinite(sd) && sd > 0.001) {
           this.telemetry.sd = sd;
         }
         this.telemetry.hd = Math.abs(this.telemetry.sd * Math.sin(this.telemetry.vaRad));
@@ -1384,6 +1323,7 @@ export class TrimbleS5Driver {
         this.telemetry.s5Verified = true;
         this.ftConnectConnected = true;
         if (type === 'monitoring') {
+          this.lastFtMonitoringAt = Date.now();
           this.checkFtJogDirectionFeedback();
         }
 
@@ -1407,7 +1347,7 @@ export class TrimbleS5Driver {
             this.ftCleanMonitoringCount = 0;
           }
           this.log('SYS', `FTConnectエラー: ${msg}`);
-        } else if (type === 'observe') {
+        } else if (type === 'observe' && sd !== undefined && Number.isFinite(sd) && sd > 0.001) {
           this.telemetry.tiltOutOfRange = false;
           this.lastFtTiltErrorAt = 0;
           this.ftCleanMonitoringCount = 0;
@@ -1439,7 +1379,7 @@ export class TrimbleS5Driver {
           this.telemetry.vaRad = normalizeRad(ev.vaRad);
           this.telemetry.face = this.telemetry.vaRad >= Math.PI ? 2 : 1;
         }
-        if (typeof ev.sd === 'number') {
+        if (typeof ev.sd === 'number' && Number.isFinite(ev.sd) && ev.sd > 0.001) {
           this.telemetry.sd = ev.sd;
         }
         if (typeof ev.haRad === 'number' || typeof ev.vaRad === 'number' || typeof ev.sd === 'number') {
@@ -1482,10 +1422,17 @@ export class TrimbleS5Driver {
         if (typeof ev.activeTargetId === 'number') {
           this.ftConnectActiveTargetId = ev.activeTargetId;
         }
-        if (Date.now() < this.ftConnectSettingsSyncUntil) {
+        // Only apply unsolicited settings snapshot once right after connecting;
+        // never overwrite the user's chosen mode/target/lights mid-session or during measurement.
+        if (
+          this.ftInitialSettingsApplied ||
+          this.telemetry.isMeasuring ||
+          Date.now() < this.ftConnectSettingsSyncUntil
+        ) {
           this.emitTelemetry();
           return;
         }
+        this.ftInitialSettingsApplied = true;
         if (typeof ev.useLaser === 'boolean') this.telemetry.laserPointer = ev.useLaser;
         if (typeof ev.guideLight === 'boolean') this.telemetry.tracklight = ev.guideLight;
         if (typeof ev.targetLockMode === 'number') {
@@ -1525,6 +1472,7 @@ export class TrimbleS5Driver {
         const reason = String(ev.reason || 'FTConnect経由のTS通信が切断されました');
         this.log('SYS', reason);
         this.ftConnectConnected = false;
+        this.ftInitialSettingsApplied = false;
         this.continuousTrkToken += 1;
         this.continuousTrkActive = false;
         this.cancelActiveSlew();
@@ -1715,6 +1663,14 @@ export class TrimbleS5Driver {
       window.clearTimeout(this.jogWatchdogTimer);
       this.jogWatchdogTimer = null;
     }
+    if (this.jogKeepAliveTimer !== null) {
+      window.clearInterval(this.jogKeepAliveTimer);
+      this.jogKeepAliveTimer = null;
+    }
+    if (this.ftJogKeepAliveTimer !== null) {
+      window.clearInterval(this.ftJogKeepAliveTimer);
+      this.ftJogKeepAliveTimer = null;
+    }
     if (this.simJogTimer !== null) {
       window.clearInterval(this.simJogTimer);
       this.simJogTimer = null;
@@ -1727,6 +1683,7 @@ export class TrimbleS5Driver {
     this.cancelActiveSlew();
     this.clearSlipFrameWaiters();
     this.ftConnectConnected = false;
+    this.ftInitialSettingsApplied = false;
     this.ftConnectWaiters.forEach((w) => {
       window.clearTimeout(w.timer);
       w.reject(new Error('切断されました'));
@@ -3334,10 +3291,11 @@ export class TrimbleS5Driver {
         let sendHaNext = true;
         const bridge = getAndroidBridge();
         while (myHoldSeq === this.jogHoldSeq && this.jogHoldWanted && this.ftConnectConnected) {
-          if (!useAlternateJoystick && bridge?.ftConnectTurnBy) {
+          const turnByFn = bridge?.ftConnectTurnByNoUnlock ?? bridge?.ftConnectTurnBy;
+          if (!useAlternateJoystick && turnByFn) {
             try {
               const res = await this.callFtConnectRpc(
-                (reqId) => bridge.ftConnectTurnBy?.(reqId, degToRad(stepHa), degToRad(stepVa)),
+                (reqId) => turnByFn.call(bridge, reqId, degToRad(stepHa), degToRad(stepVa)),
                 6000
               );
               if (res.ok === false) {
@@ -3378,6 +3336,7 @@ export class TrimbleS5Driver {
           ? 'up'
           : 'down';
       const dir = this.ftJoystickConfig[intendedDir];
+      const now = Date.now();
       this.activeFtJogMonitor = {
         intendedDir,
         sentCode: dir,
@@ -3386,14 +3345,29 @@ export class TrimbleS5Driver {
         startHa: this.telemetry.haRad,
         startVa: this.telemetry.vaRad,
         startFace: this.telemetry.face,
-        startedAt: Date.now(),
-        correctionsDone: 0,
+        startedAt: now,
+        lastHa: this.telemetry.haRad,
+        lastVa: this.telemetry.vaRad,
+        lastMoveAt: now,
+        hasMoved: false,
+        speedBumped: false,
+        lastResendAt: now,
       };
       getAndroidBridge()?.ftConnectJoystick?.(dir, speedVal);
       this.log(
         'TX',
         `FTConnect ジョイスティック旋回 (${intendedDir} -> dir=${dir}, speed=${speedVal}, ${maxSpd.toFixed(1)}°/s)`
       );
+      this.ftJogKeepAliveTimer = window.setInterval(() => {
+        if (myHoldSeq !== this.jogHoldSeq || !this.jogHoldWanted) {
+          if (this.ftJogKeepAliveTimer !== null) {
+            window.clearInterval(this.ftJogKeepAliveTimer);
+            this.ftJogKeepAliveTimer = null;
+          }
+          return;
+        }
+        this.checkFtJogDirectionFeedback();
+      }, 500);
       this.jogWatchdogTimer = window.setTimeout(() => {
         this.stopJog().catch(() => {});
       }, 15000);
@@ -3408,6 +3382,17 @@ export class TrimbleS5Driver {
       this.emitTelemetry();
       return;
     }
+    // Re-send 0x73 velocity frame periodically so Trimble S5's dead-man timeout never interrupts hold-to-slew
+    this.jogKeepAliveTimer = window.setInterval(() => {
+      if (myHoldSeq !== this.jogHoldSeq || !this.jogHoldWanted) {
+        if (this.jogKeepAliveTimer !== null) {
+          window.clearInterval(this.jogKeepAliveTimer);
+          this.jogKeepAliveTimer = null;
+        }
+        return;
+      }
+      this.sendSlipFrame(frame, true).catch(() => {});
+    }, 180);
     // Safety watchdog: never leave real S5 servo spinning if pointerUp event is missed
     this.jogWatchdogTimer = window.setTimeout(() => {
       this.stopJog().catch(() => {});
@@ -4420,6 +4405,20 @@ export class TrimbleS5Driver {
         this.emitTelemetry();
         return this.getTelemetry();
       }
+      if (this.telemetry.isSlewing || this.jogHoldWanted) {
+        await this.stopJog();
+        await new Promise((r) => setTimeout(r, 250));
+        if (myToken === this.measureAbortedToken) {
+          this.telemetry.lastMeasureError = '観測を中止しました';
+          this.telemetry.isMeasuring = false;
+          this.emitTelemetry();
+          return this.getTelemetry();
+        }
+      }
+      this.ftConnectSettingsSyncUntil = Math.max(
+        this.ftConnectSettingsSyncUntil,
+        Date.now() + 30000
+      );
       this.log('TX', 'FTConnect 測距観測 (OBSERVE_VHSD 10500)');
       try {
         const res = await this.callFtConnectRpc(
@@ -4496,9 +4495,16 @@ export class TrimbleS5Driver {
             this.ftCleanMonitoringCount = 0;
           }
           this.log('SYS', `FTConnect 測距エラー: ${msg}`);
+          if (/タイムアウト|timeout/i.test(msg)) {
+            getAndroidBridge()?.ftConnectStopObserve?.();
+          }
         }
       } finally {
         this.activeFtObserveReqId = null;
+        this.ftConnectSettingsSyncUntil = Math.max(
+          this.ftConnectSettingsSyncUntil,
+          Date.now() + 4000
+        );
         this.telemetry.isMeasuring = false;
         this.emitTelemetry();
       }
@@ -4553,16 +4559,32 @@ export class TrimbleS5Driver {
         this.edmConfigSynced = true;
       }
 
+      if (this.telemetry.isSlewing || this.jogHoldWanted) {
+        await this.stopJog();
+        await new Promise((r) => setTimeout(r, 220));
+        if (myToken === this.measureAbortedToken) {
+          this.telemetry.lastMeasureError = '観測を中止しました';
+          return this.getTelemetry();
+        }
+      }
+
       const shotTimeoutMs =
         this.telemetry.edmMode === 'TRK' || this.telemetry.edmMode === 'FSTD'
           ? 5000
           : this.telemetry.edmMode === 'DR' || this.telemetry.targetKind === 'sheet'
           ? 15000
           : 9500;
+      const shotSentAt = Date.now();
+      let gotOkAck69 = false;
       const wait69Ack = trackSlipWaiter(
         (f) => f.length >= 7 && f[5] === 0x69 && f[6] === 0x80,
         1000
       );
+      wait69Ack.then((f) => {
+        if (f && f.length >= 8 && f[7] === 0x00) {
+          gotOkAck69 = true;
+        }
+      });
       const wait64Shot = trackSlipWaiter(
         (_f, info) =>
           info?.kind === 'STREAM_64' &&
@@ -4570,7 +4592,8 @@ export class TrimbleS5Driver {
           info.sdM > 0.001 &&
           (info.measCompleted === true ||
             (info.measShotId !== undefined && info.measShotId !== 0 && info.measShotId !== prevShotId) ||
-            Math.abs(info.sdM - prevSd) > 0.00001),
+            Math.abs(info.sdM - prevSd) > 0.00001 ||
+            (gotOkAck69 && !info.isMoving && Date.now() - shotSentAt >= 900)),
         shotTimeoutMs
       );
 

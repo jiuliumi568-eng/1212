@@ -339,6 +339,7 @@ class TrimbleSdkS5Controller(
     private val slipDecoder = TrimbleS5Codec.SlipStreamDecoder()
     private var keepaliveJob: Job? = null
     private var jogStopJob: Job? = null
+    private var jogKeepAliveJob: Job? = null
     private var slewJob: Job? = null
     private var streamRxCount = 0
     private var activeSessionEndpoint = 0x02
@@ -546,6 +547,7 @@ class TrimbleSdkS5Controller(
     override suspend fun disconnectSession() {
         slewJob?.cancel()
         jogStopJob?.cancel()
+        jogKeepAliveJob?.cancel()
         if (transport.isConnected) {
             runCatching {
                 writeSlip(TrimbleS5Codec.STOP_FRAME)
@@ -733,6 +735,7 @@ class TrimbleSdkS5Controller(
     override suspend fun jogServo(haDegPerSec: Double, vaDegPerSec: Double, durationMs: Long) {
         slewJob?.cancel()
         jogStopJob?.cancel()
+        jogKeepAliveJob?.cancel()
         val effVaDegPerSec = if (_telemetry.value.face == 2) -vaDegPerSec else vaDegPerSec
         val frame = TrimbleS5Codec.buildJogFrame(haDegPerSec, effVaDegPerSec)
         writeSlip(frame)
@@ -745,12 +748,20 @@ class TrimbleSdkS5Controller(
                 delay(durationMs)
                 stopJog()
             }
+        } else {
+            jogKeepAliveJob = scope.launch {
+                while (isActive) {
+                    delay(180L)
+                    writeSlip(frame)
+                }
+            }
         }
     }
 
     override suspend fun stopJog() {
         slewJob?.cancel()
         jogStopJob?.cancel()
+        jogKeepAliveJob?.cancel()
         writeSlip(TrimbleS5Codec.STOP_FRAME)
         _telemetry.value = _telemetry.value.copy(
             isSlewing = false,
@@ -759,6 +770,10 @@ class TrimbleSdkS5Controller(
     }
 
     override suspend fun measureSingle(): S5TelemetryState {
+        if (_telemetry.value.isSlewing || jogKeepAliveJob?.isActive == true || jogStopJob?.isActive == true) {
+            stopJog()
+            delay(220L)
+        }
         expectedPrevShotId = _telemetry.value.measShotId
         expectedPrevSd = _telemetry.value.sd
         _telemetry.value = _telemetry.value.copy(isMeasuring = true, statusMessage = "測距実行中 (0x69)")
@@ -792,8 +807,13 @@ class TrimbleSdkS5Controller(
             return _telemetry.value
         }
 
+        val timeoutMs = when (_telemetry.value.edmMode) {
+            EdmMode.TRK, EdmMode.FSTD -> 5000L
+            EdmMode.DR -> 13000L
+            EdmMode.STD -> 9500L
+        }
         val completed = if (streamRxCount > 0) {
-            withTimeoutOrNull(4500L) { shotDef.await() }
+            withTimeoutOrNull(timeoutMs) { shotDef.await() }
         } else {
             delay(650L)
             null
@@ -874,6 +894,7 @@ class TrimbleSdkS5Controller(
     private suspend fun slewToRawAngles(targetHa: Double, targetVa: Double) {
         slewJob?.cancel()
         jogStopJob?.cancel()
+        jogKeepAliveJob?.cancel()
 
         fun signedDeg(target: Double, cur: Double): Double {
             var d = (target - cur) * 180.0 / PI

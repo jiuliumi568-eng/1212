@@ -73,6 +73,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var lastTxAtMs: Long = 0L
     private var ftEventCollectorJob: Job? = null
     private var ftJoystickJob: Job? = null
+    @Volatile
+    private var ftJoystickDir: Int = Int.MIN_VALUE
+    @Volatile
+    private var ftJoystickSpeed: Int = Int.MIN_VALUE
 
     private var tts: TextToSpeech? = null
     @Volatile
@@ -842,8 +846,28 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
+        fun ftConnectTurnByNoUnlock(requestId: String, deltaHaRad: Double, deltaVaRad: Double) {
+            lifecycleScope.launch {
+                val reqQuoted = JSONObject.quote(requestId)
+                runCatching {
+                    val ok = ftConnectTransport.turnBy(deltaHaRad, deltaVaRad, allowLockFallback = false)
+                    JSONObject().apply { put("ok", ok) }
+                }.onSuccess { resultJson ->
+                    evalJs("window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)")
+                }.onFailure { err ->
+                    val errQuoted = JSONObject.quote(err.message ?: "FTConnect相対旋回エラー")
+                    evalJs("window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)")
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun ftConnectJoystick(direction: Int, speed: Int) {
-            ftJoystickJob?.cancel()
+            if (ftJoystickJob?.isActive == true && ftJoystickDir == direction && ftJoystickSpeed == speed) {
+                return
+            }
+            ftJoystickDir = direction
+            ftJoystickSpeed = speed
             ftJoystickJob = lifecycleScope.launch {
                 runCatching {
                     ftConnectTransport.startJoystick(direction, speed)
@@ -860,6 +884,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
         @JavascriptInterface
         fun ftConnectStop() {
+            ftJoystickDir = Int.MIN_VALUE
+            ftJoystickSpeed = Int.MIN_VALUE
             ftJoystickJob?.cancel()
             ftJoystickJob = null
             lifecycleScope.launch {

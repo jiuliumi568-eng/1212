@@ -696,6 +696,8 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
   const [activeJogStage, setActiveJogStage] = useState<'fine' | 'standard' | 'high' | null>(null);
   const [activeWedgeKey, setActiveWedgeKey] = useState<string | null>(null);
   const holdRef = useRef<{startedAt: number} | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
+  const endWedgeHoldRef = useRef<(pointerId?: number) => void>(() => {});
   const tapReleaseTimerRef = useRef<number | null>(null);
   const [ftCalibRunning, setFtCalibRunning] = useState(false);
   const [ftCalibMsg, setFtCalibMsg] = useState<string | null>(null);
@@ -928,6 +930,25 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
       return;
     }
     if (!onObserveInRemote) return;
+    // Flush any pending tap-release stop timer so it cannot cancel the upcoming EDM shot
+    const hadPendingServoStop =
+      tapReleaseTimerRef.current !== null || holdRef.current !== null || telemetry.isSlewing;
+    if (tapReleaseTimerRef.current !== null) {
+      window.clearTimeout(tapReleaseTimerRef.current);
+      tapReleaseTimerRef.current = null;
+    }
+    if (holdRef.current !== null || telemetry.isSlewing) {
+      holdRef.current = null;
+      activePointerIdRef.current = null;
+      setActiveJogStage(null);
+      setActiveWedgeKey(null);
+      onStopServo?.();
+    } else if (hadPendingServoStop) {
+      onStopServo?.();
+    }
+    if (hadPendingServoStop) {
+      await new Promise((r) => window.setTimeout(r, 180));
+    }
     try {
       const msg = await onObserveInRemote();
       if (typeof msg === 'string' && msg) {
@@ -972,9 +993,13 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
     haRate: number,
     vaRate: number,
     fallbackStepHa: number,
-    fallbackStepVa: number
+    fallbackStepVa: number,
+    pointerId?: number
   ) => {
     onUiClick?.();
+    if (pointerId !== undefined) {
+      activePointerIdRef.current = pointerId;
+    }
     setActiveJogStage(stage);
     setActiveWedgeKey(wedgeKey);
     const effHaRate = slewPerspective === 'mirror' ? -haRate : haRate;
@@ -994,7 +1019,15 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
     }
   };
 
-  const endWedgeHold = () => {
+  const endWedgeHold = (pointerId?: number) => {
+    if (
+      pointerId !== undefined &&
+      activePointerIdRef.current !== null &&
+      pointerId !== activePointerIdRef.current
+    ) {
+      return;
+    }
+    activePointerIdRef.current = null;
     setActiveJogStage(null);
     setActiveWedgeKey(null);
     if (!holdRef.current) return;
@@ -1010,19 +1043,25 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
       onStopServo();
     }
   };
+  endWedgeHoldRef.current = endWedgeHold;
 
   useEffect(() => {
     if (!activeWedgeKey) return;
-    const handleGlobalUp = () => {
-      endWedgeHold();
+    const handleGlobalUp = (e: PointerEvent) => {
+      endWedgeHoldRef.current(e.pointerId);
+    };
+    const handleForceStop = () => {
+      endWedgeHoldRef.current();
     };
     window.addEventListener('pointerup', handleGlobalUp);
     window.addEventListener('pointercancel', handleGlobalUp);
+    window.addEventListener('blur', handleForceStop);
     return () => {
       window.removeEventListener('pointerup', handleGlobalUp);
       window.removeEventListener('pointercancel', handleGlobalUp);
+      window.removeEventListener('blur', handleForceStop);
     };
-  });
+  }, [activeWedgeKey]);
 
   const openModal = (
     m: 'remote' | 'obs_cfg' | 'connect' | 'edm' | null,
@@ -1958,7 +1997,10 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
               </div>
             ) : (
             <>
-            <div className="flex-1 min-h-[210px] w-full max-w-sm [container-type:size] flex items-end justify-center">
+            <div
+              className="flex-1 min-h-[210px] w-full max-w-sm [container-type:size] flex items-end justify-center touch-none select-none"
+              onContextMenu={(e) => e.preventDefault()}
+            >
             <div className="relative w-[min(94cqw,99cqh,348px)] h-[min(94cqw,99cqh,348px)] select-none shrink-0 touch-none">
               {justCaughtPrism && (
                 <div
@@ -1987,11 +2029,16 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                     aria-label={label}
                     onPointerDown={(e) => {
                       e.preventDefault();
-                      e.currentTarget.setPointerCapture?.(e.pointerId);
-                      startWedgeHold(key, diagStage, ha, va, sHa, sVa);
+                      try {
+                        e.currentTarget.setPointerCapture?.(e.pointerId);
+                      } catch {
+                        // ignore on WebViews that reject pointer capture
+                      }
+                      startWedgeHold(key, diagStage, ha, va, sHa, sVa, e.pointerId);
                     }}
-                    onPointerUp={endWedgeHold}
-                    onPointerCancel={endWedgeHold}
+                    onPointerUp={(e) => endWedgeHold(e.pointerId)}
+                    onPointerCancel={(e) => endWedgeHold(e.pointerId)}
+                    onContextMenu={(e) => e.preventDefault()}
                     className={`absolute ${pos} z-10 w-11 h-11 rounded-xl border-2 flex items-center justify-center shadow-sm transition-colors touch-none select-none ${
                       isActive
                         ? diagStage === 'high'
@@ -2002,15 +2049,16 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                         : 'bg-[#FEF9C3] hover:bg-[#FEF08A] border-[#B45309] text-slate-950'
                     }`}
                   >
-                    <Icon className="w-5 h-5" strokeWidth={2.6} />
+                    <Icon className="w-5 h-5 pointer-events-none" strokeWidth={2.6} />
                   </button>
                 );
               })}
               <svg
                 viewBox="0 0 300 300"
                 className="w-full h-full drop-shadow-md touch-none select-none"
-                onPointerUp={endWedgeHold}
-                onPointerCancel={endWedgeHold}
+                onPointerUp={(e) => endWedgeHold(e.pointerId)}
+                onPointerCancel={(e) => endWedgeHold(e.pointerId)}
+                onContextMenu={(e) => e.preventDefault()}
               >
                 <defs>
                   <linearGradient id="dialOuterGrad" x1="0" y1="0" x2="0" y2="1">
@@ -2086,19 +2134,27 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                         fill={activeWedgeKey === outerKey ? '#F59E0B' : 'url(#dialOuterGrad)'}
                         stroke={highSpeedEnabled ? '#78350F' : '#92400E'}
                         strokeWidth={highSpeedEnabled ? '2.6' : '2.1'}
-                        className="cursor-pointer hover:opacity-95"
+                        className="cursor-pointer hover:opacity-95 touch-none select-none"
                         onPointerDown={(e) => {
                           e.preventDefault();
-                          e.currentTarget.setPointerCapture?.(e.pointerId);
+                          try {
+                            e.currentTarget.setPointerCapture?.(e.pointerId);
+                          } catch {
+                            // ignore on WebViews that reject SVGElement pointer capture
+                          }
                           startWedgeHold(
                             outerKey,
                             outerStage,
                             sector.outer.ha,
                             sector.outer.va,
                             sector.outer.sHa,
-                            sector.outer.sVa
+                            sector.outer.sVa,
+                            e.pointerId
                           );
                         }}
+                        onPointerUp={(e) => endWedgeHold(e.pointerId)}
+                        onPointerCancel={(e) => endWedgeHold(e.pointerId)}
+                        onContextMenu={(e) => e.preventDefault()}
                       />
                       {/* Inner Ring: 微動 */}
                       <path
@@ -2106,19 +2162,27 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                         fill={activeWedgeKey === fineKey ? '#FEF08A' : 'url(#dialInnerGrad)'}
                         stroke="#CA8A04"
                         strokeWidth="2.0"
-                        className="cursor-pointer hover:opacity-95"
+                        className="cursor-pointer hover:opacity-95 touch-none select-none"
                         onPointerDown={(e) => {
                           e.preventDefault();
-                          e.currentTarget.setPointerCapture?.(e.pointerId);
+                          try {
+                            e.currentTarget.setPointerCapture?.(e.pointerId);
+                          } catch {
+                            // ignore on WebViews that reject SVGElement pointer capture
+                          }
                           startWedgeHold(
                             fineKey,
                             'fine',
                             sector.fine.ha,
                             sector.fine.va,
                             sector.fine.sHa,
-                            sector.fine.sVa
+                            sector.fine.sVa,
+                            e.pointerId
                           );
                         }}
+                        onPointerUp={(e) => endWedgeHold(e.pointerId)}
+                        onPointerCancel={(e) => endWedgeHold(e.pointerId)}
+                        onContextMenu={(e) => e.preventDefault()}
                       />
                     </g>
                   );

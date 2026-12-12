@@ -15,6 +15,7 @@ import android.os.Messenger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
@@ -129,7 +130,11 @@ class FtConnectTransport(
     private val opMutex = Mutex()
     private val joystickMutex = Mutex()
 
-    private val joystickEpoch = AtomicLong(0L)
+    private val joystickStartEpoch = AtomicLong(0L)
+    private val joystickStopEpoch = AtomicLong(0L)
+    @Volatile private var lastJoystickStopAtMs: Long = 0L
+    @Volatile private var activeJoystickDir: Int = Int.MIN_VALUE
+    @Volatile private var activeJoystickSpeed: Int = Int.MIN_VALUE
 
     @Volatile private var wantMonitoring: Boolean = false
     @Volatile private var isMonitoringActive: Boolean = false
@@ -222,6 +227,19 @@ class FtConnectTransport(
         }
     }
 
+    private fun readDoubleCompat(data: Bundle, key: String): Double {
+        if (!data.containsKey(key)) return Double.NaN
+        @Suppress("DEPRECATION")
+        val raw = data.get(key) ?: return Double.NaN
+        return when (raw) {
+            is Double -> raw
+            is Float -> raw.toDouble()
+            is Number -> raw.toDouble()
+            is String -> raw.toDoubleOrNull() ?: Double.NaN
+            else -> Double.NaN
+        }
+    }
+
     private fun summarizeBundle(data: Bundle?): String {
         if (data == null) return "null"
         return runCatching {
@@ -291,12 +309,10 @@ class FtConnectTransport(
             MSG_MONITORING_GET -> {
                 if (data == null) return
                 emitJsonEvent("monitoring") {
-                    if (data.containsKey("observe_angle_h")) {
-                        put("haRad", data.getDouble("observe_angle_h"))
-                    }
-                    if (data.containsKey("observe_angle_v")) {
-                        put("vaRad", data.getDouble("observe_angle_v"))
-                    }
+                    val ha = readDoubleCompat(data, "observe_angle_h")
+                    val va = readDoubleCompat(data, "observe_angle_v")
+                    if (ha.isFinite()) put("haRad", ha)
+                    if (va.isFinite()) put("vaRad", va)
                     if (data.containsKey("auto_lock_state")) {
                         put("prismLocked", data.getBoolean("auto_lock_state"))
                     }
@@ -313,15 +329,12 @@ class FtConnectTransport(
             MSG_OBSERVE_RESPONSE -> {
                 if (data == null) return
                 emitJsonEvent("observe") {
-                    if (data.containsKey("observe_angle_h")) {
-                        put("haRad", data.getDouble("observe_angle_h"))
-                    }
-                    if (data.containsKey("observe_angle_v")) {
-                        put("vaRad", data.getDouble("observe_angle_v"))
-                    }
-                    if (data.containsKey("observe_slant_distance")) {
-                        put("sd", data.getDouble("observe_slant_distance"))
-                    }
+                    val ha = readDoubleCompat(data, "observe_angle_h")
+                    val va = readDoubleCompat(data, "observe_angle_v")
+                    val sd = readDoubleCompat(data, "observe_slant_distance")
+                    if (ha.isFinite()) put("haRad", ha)
+                    if (va.isFinite()) put("vaRad", va)
+                    if (sd.isFinite() && sd > 0.001) put("sd", sd)
                     if (data.containsKey("auto_lock_state")) {
                         put("prismLocked", data.getBoolean("auto_lock_state"))
                     }
@@ -364,14 +377,13 @@ class FtConnectTransport(
 
             MSG_TRACKING_STATE_CHANGED -> {
                 emitJsonEvent("tracking_state") {
-                    if (data?.containsKey("observe_angle_h") == true) {
-                        put("haRad", data.getDouble("observe_angle_h"))
-                    }
-                    if (data?.containsKey("observe_angle_v") == true) {
-                        put("vaRad", data.getDouble("observe_angle_v"))
-                    }
-                    if (data?.containsKey("observe_slant_distance") == true) {
-                        put("sd", data.getDouble("observe_slant_distance"))
+                    if (data != null) {
+                        val ha = readDoubleCompat(data, "observe_angle_h")
+                        val va = readDoubleCompat(data, "observe_angle_v")
+                        val sd = readDoubleCompat(data, "observe_slant_distance")
+                        if (ha.isFinite()) put("haRad", ha)
+                        if (va.isFinite()) put("vaRad", va)
+                        if (sd.isFinite() && sd > 0.001) put("sd", sd)
                     }
                     if (data?.containsKey("auto_lock_state") == true) {
                         put("prismLocked", data.getBoolean("auto_lock_state"))
@@ -567,7 +579,7 @@ class FtConnectTransport(
             requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 900)
         }
         isMonitoringActive = false
-        kotlinx.coroutines.delay(60)
+        kotlinx.coroutines.delay(140)
     }
 
     private suspend fun resumeMonitoringLocked() {
@@ -580,11 +592,21 @@ class FtConnectTransport(
 
     private suspend fun stopActiveJoystickLocked() {
         val wasActive = isJoystickActive
-        joystickEpoch.incrementAndGet()
+        joystickStartEpoch.incrementAndGet()
+        joystickStopEpoch.incrementAndGet()
         isJoystickActive = false
-        if (!wasActive) return
+        activeJoystickDir = Int.MIN_VALUE
+        activeJoystickSpeed = Int.MIN_VALUE
+        if (!wasActive) {
+            val sinceStop = System.currentTimeMillis() - lastJoystickStopAtMs
+            if (lastJoystickStopAtMs > 0L && sinceStop in 0L until 240L) {
+                kotlinx.coroutines.delay(240L - sinceStop)
+            }
+            return
+        }
         runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }
-        kotlinx.coroutines.delay(40)
+        lastJoystickStopAtMs = System.currentTimeMillis()
+        kotlinx.coroutines.delay(240)
     }
 
     suspend fun startTrackingSession(enableAutolock: Boolean = true): JSONObject = opMutex.withLock {
@@ -693,77 +715,72 @@ class FtConnectTransport(
             // Pause monitoring briefly so continuous angle polling does not collide with EDM shot
             pauseMonitoringLocked()
         }
-        var restoreLockModeAfterObserve: Int? = null
-        val timeoutMs = if (fastMode) 8000L else 15000L
+        val timeoutMs = if (fastMode) 7000L else 12000L
+        var retried = false
         try {
             if (observeAborted) {
                 throw CancellationException("観測を中止しました")
             }
-            // Non-prism (target_type=1) cannot measure while Autolock/SearchLock is enabled
-            if (withDistance && cachedTargetType == 1 && cachedTargetLockMode != 0) {
-                setLockModeRaw(0)
-            }
-            if (observeAborted) {
-                throw CancellationException("観測を中止しました")
-            }
-            var res = runCatching {
+            pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.cancel()
+            var res = try {
                 requestRaw(what, MSG_OBSERVE_RESPONSE, null, timeoutMs)
-            }.getOrElse { err ->
-                if (err is CancellationException || observeAborted) {
+            } catch (err: TimeoutCancellationException) {
+                if (observeAborted) {
                     throw CancellationException("観測を中止しました")
                 }
-                if (withDistance) {
-                    // Recover once in case a prior observe cycle was stuck in FTConnect
-                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
-                    kotlinx.coroutines.delay(50)
-                    if (observeAborted) throw CancellationException("観測を中止しました")
-                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, 13000L)
-                } else {
-                    throw err
+                emitJsonEvent("ft_log") {
+                    put("message", "IPC OBSERVE what=$what タイムアウト(${timeoutMs}ms) -> STOP後に1回再試行")
                 }
-            } ?: throw IllegalStateException("FTConnect観測応答タイムアウト (what=$what)")
+                runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                if (!withDistance) {
+                    throw IllegalStateException("FTConnect 測角応答タイムアウト")
+                }
+                retried = true
+                kotlinx.coroutines.delay(220)
+                if (observeAborted) throw CancellationException("観測を中止しました")
+                try {
+                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, 10000L)
+                } catch (_: TimeoutCancellationException) {
+                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                    if (observeAborted) throw CancellationException("観測を中止しました")
+                    throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
+                }
+            } catch (err: CancellationException) {
+                throw CancellationException("観測を中止しました")
+            } ?: throw IllegalStateException("FTConnect 観測応答タイムアウト (what=$what)")
 
             if (observeAborted || res.getBoolean("aborted", false)) {
                 throw CancellationException("観測を中止しました")
             }
 
             var err = res.getString("error_message")
-            var hasHa = res.containsKey("observe_angle_h")
-            var sdVal = if (res.containsKey("observe_slant_distance")) res.getDouble("observe_slant_distance") else Double.NaN
+            var haVal = readDoubleCompat(res, "observe_angle_h")
+            var vaVal = readDoubleCompat(res, "observe_angle_v")
+            var sdVal = readDoubleCompat(res, "observe_slant_distance")
+            var hasHa = haVal.isFinite()
             var hasSd = sdVal.isFinite() && sdVal > 0.001
 
-            val shouldTryManualLockFallback = withDistance && !hasSd && cachedTargetLockMode != 0 && !observeAborted &&
-                (cachedTargetType == 2 || !res.getBoolean("auto_lock_state", false))
-
-            // Reflective sheet or unlocked target: if Autolock is active and first EDM shot produced no distance, fallback to manual lock once
-            if (shouldTryManualLockFallback) {
-                val savedLock = cachedTargetLockMode
-                if (cachedTargetType != 2) {
-                    restoreLockModeAfterObserve = savedLock
-                }
+            // Never mutate target_lock_mode or target_type during observe();
+            // if the first response returned without SD and without an instrument error (e.g. stale angle-only packet), retry once cleanly.
+            if (withDistance && !hasSd && !retried && err.isNullOrEmpty() && !observeAborted) {
                 runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }
-                setLockModeRaw(0)
-                kotlinx.coroutines.delay(50)
+                kotlinx.coroutines.delay(200)
                 if (observeAborted) throw CancellationException("観測を中止しました")
-                res = requestRaw(what, MSG_OBSERVE_RESPONSE, null, 13000L) ?: res
+                res = try {
+                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, 10000L) ?: res
+                } catch (_: TimeoutCancellationException) {
+                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                    if (observeAborted) throw CancellationException("観測を中止しました")
+                    throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
+                }
                 if (observeAborted || res.getBoolean("aborted", false)) {
                     throw CancellationException("観測を中止しました")
                 }
                 err = res.getString("error_message")
-                hasHa = res.containsKey("observe_angle_h")
-                sdVal = if (res.containsKey("observe_slant_distance")) res.getDouble("observe_slant_distance") else Double.NaN
-                hasSd = sdVal.isFinite() && sdVal > 0.001
-            } else if (withDistance && !hasSd && err.isNullOrEmpty() && !observeAborted) {
-                runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }
-                kotlinx.coroutines.delay(50)
-                if (observeAborted) throw CancellationException("観測を中止しました")
-                res = requestRaw(what, MSG_OBSERVE_RESPONSE, null, 13000L) ?: res
-                if (observeAborted || res.getBoolean("aborted", false)) {
-                    throw CancellationException("観測を中止しました")
-                }
-                err = res.getString("error_message")
-                hasHa = res.containsKey("observe_angle_h")
-                sdVal = if (res.containsKey("observe_slant_distance")) res.getDouble("observe_slant_distance") else Double.NaN
+                haVal = readDoubleCompat(res, "observe_angle_h")
+                vaVal = readDoubleCompat(res, "observe_angle_v")
+                sdVal = readDoubleCompat(res, "observe_slant_distance")
+                hasHa = haVal.isFinite()
                 hasSd = sdVal.isFinite() && sdVal > 0.001
             }
 
@@ -775,18 +792,13 @@ class FtConnectTransport(
             }
 
             return@withLock JSONObject().apply {
-                if (hasHa) put("haRad", res.getDouble("observe_angle_h"))
-                if (res.containsKey("observe_angle_v")) put("vaRad", res.getDouble("observe_angle_v"))
+                if (hasHa) put("haRad", haVal)
+                if (vaVal.isFinite()) put("vaRad", vaVal)
                 if (hasSd) put("sd", sdVal)
                 if (res.containsKey("auto_lock_state")) put("prismLocked", res.getBoolean("auto_lock_state"))
                 res.getString("battery_state")?.toIntOrNull()?.let { put("batteryPct", it) }
             }
         } finally {
-            restoreLockModeAfterObserve?.let { prevLock ->
-                if (isConnected) {
-                    setLockModeRaw(prevLock)
-                }
-            }
             resumeMonitoringLocked()
         }
     }
@@ -895,7 +907,11 @@ class FtConnectTransport(
             isRotating = false
             restoreLockMode?.let { prevLock ->
                 if (isConnected) {
-                    setLockModeRaw(prevLock)
+                    kotlinx.coroutines.delay(120)
+                    if (!setLockModeRaw(prevLock)) {
+                        kotlinx.coroutines.delay(180)
+                        setLockModeRaw(prevLock)
+                    }
                 }
             }
             if (wasTracking && isConnected) {
@@ -911,7 +927,11 @@ class FtConnectTransport(
         }
     }
 
-    suspend fun turnBy(deltaHaRad: Double, deltaVaRad: Double): Boolean = opMutex.withLock {
+    suspend fun turnBy(
+        deltaHaRad: Double,
+        deltaVaRad: Double,
+        allowLockFallback: Boolean = true
+    ): Boolean = opMutex.withLock {
         ensureConnected()
         stopActiveJoystickLocked()
         val wasTracking = isTrackingSessionActive
@@ -934,7 +954,7 @@ class FtConnectTransport(
             var ok = extractRotateResult(res)
             var err = res.getString("error_message")
 
-            if (!ok && cachedTargetLockMode != 0) {
+            if (allowLockFallback && !ok && cachedTargetLockMode != 0) {
                 val prevLock = cachedTargetLockMode
                 emitJsonEvent("ft_log") {
                     put("message", "IPC ROTATE_BY_START(10920) 初回失敗 (err=${err ?: "false"}) -> lockMode=0 で再試行")
@@ -964,7 +984,11 @@ class FtConnectTransport(
             isRotating = false
             restoreLockMode?.let { prevLock ->
                 if (isConnected) {
-                    setLockModeRaw(prevLock)
+                    kotlinx.coroutines.delay(120)
+                    if (!setLockModeRaw(prevLock)) {
+                        kotlinx.coroutines.delay(180)
+                        setLockModeRaw(prevLock)
+                    }
                 }
             }
             if (wasTracking && isConnected) {
@@ -982,32 +1006,64 @@ class FtConnectTransport(
 
     suspend fun startJoystick(direction: Int, speed: Int): Boolean {
         ensureConnected()
-        val myEpoch = joystickEpoch.incrementAndGet()
+        val clampedSpeed = speed.coerceIn(0, 3)
+        val myStartEpoch = joystickStartEpoch.incrementAndGet()
+        val stopEpochAtEntry = joystickStopEpoch.get()
         return joystickMutex.withLock {
-            if (joystickEpoch.get() != myEpoch) {
+            if (joystickStopEpoch.get() != stopEpochAtEntry || joystickStartEpoch.get() != myStartEpoch) {
+                return@withLock false
+            }
+            if (opMutex.isLocked) {
+                emitJsonEvent("ft_log") {
+                    put("message", "IPC JOYSTICK skipped while operation busy (dir=$direction speed=$clampedSpeed)")
+                }
                 return@withLock false
             }
             isJoystickActive = true
+            activeJoystickDir = direction
+            activeJoystickSpeed = clampedSpeed
             emitJsonEvent("ft_log") {
-                put("message", "IPC TX JOYSTICK dir=$direction speed=$speed")
+                put("message", "IPC TX JOYSTICK dir=$direction speed=$clampedSpeed")
             }
             val res = runCatching {
                 requestRaw(MSG_JOYSTICK_TURN_START, MSG_JOYSTICK_TURN_START_RESPONSE, Bundle().apply {
                     putInt("joystick_turn_direction", direction)
-                    putInt("joystick_turn_speed", speed.coerceIn(0, 3))
+                    putInt("joystick_turn_speed", clampedSpeed)
                 }, 2500)
             }.getOrNull()
-            if (joystickEpoch.get() != myEpoch) {
+            // Only send STOP if an explicit stop was requested while startJoystick was in flight;
+            // never stop the servo when superseded by a newer startJoystick (keep-alive or direction change).
+            if (joystickStopEpoch.get() != stopEpochAtEntry) {
                 isJoystickActive = false
+                activeJoystickDir = Int.MIN_VALUE
+                activeJoystickSpeed = Int.MIN_VALUE
                 runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }
+                lastJoystickStopAtMs = System.currentTimeMillis()
                 return@withLock false
             }
             val err = res?.getString("error_message")
+            val explicitOk = when {
+                res == null -> false
+                res.containsKey("joystick_turn_start_result") -> res.getBoolean("joystick_turn_start_result", false)
+                res.containsKey("result") -> res.getBoolean("result", false)
+                else -> err.isNullOrEmpty()
+            }
             if (!err.isNullOrEmpty()) {
                 isJoystickActive = false
+                activeJoystickDir = Int.MIN_VALUE
+                activeJoystickSpeed = Int.MIN_VALUE
                 emitJsonEvent("ft_error") {
                     put("what", MSG_JOYSTICK_TURN_START)
                     put("message", err)
+                }
+                return@withLock false
+            }
+            if (res != null && !explicitOk) {
+                isJoystickActive = false
+                activeJoystickDir = Int.MIN_VALUE
+                activeJoystickSpeed = Int.MIN_VALUE
+                emitJsonEvent("ft_log") {
+                    put("message", "IPC RX JOYSTICK_START rejected (dir=$direction speed=$clampedSpeed) ${summarizeBundle(res)}")
                 }
                 return@withLock false
             }
@@ -1021,15 +1077,19 @@ class FtConnectTransport(
     }
 
     suspend fun stopJoystick() {
-        joystickEpoch.incrementAndGet()
+        joystickStartEpoch.incrementAndGet()
+        joystickStopEpoch.incrementAndGet()
         val wasRotating = isRotating
         val wasSearching = isSearching
         isJoystickActive = false
+        activeJoystickDir = Int.MIN_VALUE
+        activeJoystickSpeed = Int.MIN_VALUE
         isRotating = false
         isSearching = false
         if (!isConnected) return
         // Never block on joystickMutex or opMutex so release-stop always fires immediately
         runCatching { requestRaw(MSG_JOYSTICK_TURN_STOP, MSG_JOYSTICK_TURN_STOP_RESPONSE, null, 700) }
+        lastJoystickStopAtMs = System.currentTimeMillis()
         if (wasRotating) {
             runCatching { requestRaw(MSG_ROTATE_TO_STOP, MSG_ROTATE_TO_STOP_RESPONSE, null, 700) }
         }
@@ -1118,14 +1178,16 @@ class FtConnectTransport(
             // Reflective sheet fallback: try manual lock (0) or standard targetType=0 if rejected
             if (!ok && targetType == 2) {
                 if (effectiveLockMode != 0) {
-                    runCatching {
+                    val lockRes = runCatching {
                         requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
                             putInt("target_lock_mode", 0)
                         }, 3000)
+                    }.getOrNull()
+                    if (lockRes?.getBoolean("working_mode_change_result", false) == true) {
+                        effectiveLockMode = 0
+                        cachedTargetLockMode = 0
                     }
-                    effectiveLockMode = 0
-                    cachedTargetLockMode = 0
-                    res = sendSettingParam(2, 0) ?: res
+                    res = sendSettingParam(2, effectiveLockMode) ?: res
                     ok = res.getBoolean("set_parameter_result", false)
                     err = res.getString("error_message")
                 }
@@ -1262,8 +1324,11 @@ class FtConnectTransport(
         loggedFirstMonitoringBundle = false
         isTrackingSessionActive = false
         isTrackingRpcStarted = false
-        joystickEpoch.incrementAndGet()
+        joystickStartEpoch.incrementAndGet()
+        joystickStopEpoch.incrementAndGet()
         isJoystickActive = false
+        activeJoystickDir = Int.MIN_VALUE
+        activeJoystickSpeed = Int.MIN_VALUE
         isRotating = false
         isSearching = false
         observeAborted = true
