@@ -302,43 +302,44 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
         </div>
       </header>
 
-      {showInfo && (
-        <div className="bg-[#FEF9C3] text-slate-950 border-b border-amber-400 px-3 py-2 text-xs flex items-center justify-between gap-2 shrink-0">
-          {showInfo === 'bell' ? (
-            <div className="space-y-0.5 min-w-0">
-              <div className="font-extrabold text-slate-950 truncate">現場: {jobName}</div>
-              <div className="font-mono font-bold text-slate-800 truncate">
-                器械:{station.stationName} / 後視:{station.backsightName || '未設定'} ·{' '}
-                {station.isOriented ? '設置完了' : '要後視確認'}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {showInfo && (
+          <div className="absolute top-0 left-0 right-0 z-20 bg-[#FEF9C3] text-slate-950 border-b border-amber-400 px-3 py-2 text-xs flex items-center justify-between gap-2 shadow-md">
+            {showInfo === 'bell' ? (
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-extrabold text-slate-950 truncate">現場: {jobName}</div>
+                <div className="font-mono font-bold text-slate-800 truncate">
+                  器械:{station.stationName} / 後視:{station.backsightName || '未設定'} ·{' '}
+                  {station.isOriented ? '設置完了' : '要後視確認'}
+                </div>
               </div>
-            </div>
-          ) : (
-            <div className="space-y-0.5 min-w-0">
-              <div className="font-extrabold text-slate-950">S5 FieldSurvey (Trimble S5対応)</div>
-              <div className="text-slate-800 font-medium truncate">
-                SIMA/APA/CSV/図面CAD・対回観測・杭打ち誘導・縦横断対応
+            ) : (
+              <div className="space-y-0.5 min-w-0">
+                <div className="font-extrabold text-slate-950">S5 FieldSurvey (Trimble S5対応)</div>
+                <div className="text-slate-800 font-medium truncate">
+                  SIMA/APA/CSV/図面CAD・対回観測・杭打ち誘導・縦横断対応
+                </div>
               </div>
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={() => (onStationClick ? onStationClick() : onSelectTab('setup'))}
-            className="px-2.5 py-1 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#B45309] text-slate-950 font-extrabold shrink-0 whitespace-nowrap"
-          >
-            器械点確認
-          </button>
-        </div>
-      )}
+            )}
+            <button
+              type="button"
+              onClick={() => (onStationClick ? onStationClick() : onSelectTab('setup'))}
+              className="px-2.5 py-1 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#B45309] text-slate-950 font-extrabold shrink-0 whitespace-nowrap"
+            >
+              器械点確認
+            </button>
+          </div>
+        )}
 
-      {/* Main Precision 12-Item Grid (3x4 phone / 4x3 tablet) */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 md:px-6 md:py-4 flex flex-col items-center justify-center">
+        {/* Main Precision 12-Item Grid (3x4 phone / 4x3 tablet) */}
+        <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-1.5 md:px-6 md:py-4 flex flex-col items-center justify-center">
         <div className="w-full max-w-md md:max-w-5xl space-y-2 md:space-y-3">
           {/* 1-Click TS Bluetooth Connection Strip */}
           {onConnectTs && (
             <button
               type="button"
               onClick={onConnectTs}
-              className={`w-full min-h-[40px] md:min-h-[48px] px-2.5 md:px-4 py-1 rounded-xl border flex items-center justify-between gap-2 text-left transition-all active:scale-[0.99] shadow-2xs ${
+              className={`w-full min-h-[40px] md:min-h-[48px] px-2.5 md:px-4 py-1 rounded-xl border flex items-center justify-between gap-2 text-left transition-colors shadow-2xs ${
                 isRealConnected
                   ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-500 text-emerald-950'
                   : isConnecting
@@ -385,9 +386,9 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
                 key={t.id}
                 type="button"
                 onClick={() => onSelectTab(t.id)}
-                className={`group min-h-[86px] sm:min-h-[96px] md:min-h-[118px] lg:min-h-[132px] rounded-2xl ${cardSurfaceClass} active:scale-[0.985] border px-1.5 py-2 md:px-3 md:py-3 flex flex-col items-center justify-center gap-1.5 md:gap-2 transition-all duration-150 shadow-[0_2px_6px_rgba(15,23,42,0.06)]`}
+                className={`group min-h-[86px] sm:min-h-[96px] md:min-h-[118px] lg:min-h-[132px] rounded-2xl ${cardSurfaceClass} border px-1.5 py-2 md:px-3 md:py-3 flex flex-col items-center justify-center gap-1.5 md:gap-2 transition-colors duration-150 shadow-[0_2px_6px_rgba(15,23,42,0.06)]`}
               >
-                <div className="flex items-center justify-center transition-transform duration-150 group-hover:scale-[1.06]">
+                <div className="flex items-center justify-center">
                   {t.glyph}
                 </div>
                 <div className="text-center leading-tight w-full px-0.5">
@@ -402,6 +403,7 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
             ))}
           </div>
         </div>
+        </div>
       </div>
 
       {/* Bottom Resume Action Bar */}
@@ -409,7 +411,7 @@ export const HomeTileMenu: React.FC<HomeTileMenuProps> = ({
         <button
           type="button"
           onClick={() => onSelectTab(resumeTab)}
-          className="w-full max-w-md md:max-w-5xl mx-auto min-h-[42px] md:min-h-[50px] rounded-xl bg-[#FACC15] hover:bg-[#FDE047] active:bg-[#EAB308] text-slate-950 border-2 border-[#B45309] font-black text-[13px] md:text-[15px] flex items-center justify-center gap-1.5 transition-all active:scale-[0.99] shadow-xs"
+          className="w-full max-w-md md:max-w-5xl mx-auto min-h-[42px] md:min-h-[50px] rounded-xl bg-[#FACC15] hover:bg-[#FDE047] active:bg-[#EAB308] text-slate-950 border-2 border-[#B45309] font-black text-[13px] md:text-[15px] flex items-center justify-center gap-1.5 transition-colors shadow-xs"
         >
           <span>前回の画面を開く</span>
           <span className="text-[11.5px] md:text-[13.5px] font-bold text-slate-900">

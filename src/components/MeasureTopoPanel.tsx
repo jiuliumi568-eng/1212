@@ -185,6 +185,10 @@ interface MeasureTopoPanelProps {
   onDeleteObservation?: (obsId: string) => void;
   onEditStationGroup?: (params: RetroactiveStationEditParams) => void;
   onCancelMeasure?: () => void;
+  allPointsForNaming?: SurveyPoint[];
+  totalPointCount?: number;
+  hiddenPointCount?: number;
+  onOpenPointVisibility?: () => void;
 }
 
 interface ObsUndoEntry {
@@ -244,6 +248,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
   onMeasureAndStore,
   getLatestTelemetry,
   onDeletePoint,
+  allPointsForNaming,
+  totalPointCount,
+  hiddenPointCount = 0,
+  onOpenPointVisibility,
   structures = [],
   pointPrefixPresets,
   featureCodes,
@@ -429,18 +437,19 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     ? activeFeatureCodes
     : [code, ...activeFeatureCodes];
 
+  const namingPoints = allPointsForNaming ?? points;
   const linkedPrefixForCode = codePrefixLinks[code];
   const obsListForDupCheck = obsMode === 'HV' ? observations : undefined;
   const isCurrentNameDuplicate = isDuplicatePointName(
     nextPointName,
-    points,
+    namingPoints,
     obsListForDupCheck
   );
 
   const activeUndoStack = obsUndoStack.filter(
     (u) =>
       observations.some((o) => o.id === u.obsId) ||
-      (u.pointId ? points.some((p) => p.id === u.pointId) : false)
+      (u.pointId ? namingPoints.some((p) => p.id === u.pointId) : false)
   );
   const latestUndo = activeUndoStack[0] ?? null;
 
@@ -452,7 +461,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     }
     const nextFromPoints = getNextAvailableNameForPrefix(
       targetPrefix,
-      points,
+      namingPoints,
       defaultObsPointName,
       obsListForDupCheck
     );
@@ -463,7 +472,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
       if (
         parsedDraft.prefix === targetPrefix &&
         parsedDraft.numStr &&
-        !isDuplicatePointName(savedDraft, points, obsListForDupCheck)
+        !isDuplicatePointName(savedDraft, namingPoints, obsListForDupCheck)
       ) {
         const dNum = parseInt(parsedDraft.numStr, 10);
         const nNum = parsedNext.numStr ? parseInt(parsedNext.numStr, 10) : 0;
@@ -478,7 +487,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
   const stepNextPointName = (delta: 1 | -1) => {
     const stepped = stepPointName(nextPointName, delta);
     const nextName = avoidDuplicatePointName
-      ? resolveUniquePointName(stepped, points, delta, obsListForDupCheck).name
+      ? resolveUniquePointName(stepped, namingPoints, delta, obsListForDupCheck).name
       : stepped;
     prefixDraftMapRef.current[splitPointName(nextName).prefix] = nextName;
     onChangeNextPointName(nextName);
@@ -624,7 +633,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     const rawPtName =
       nextPointName.trim() || `P${String(recentPoints.length + 1).padStart(3, '0')}`;
     const dupRes = avoidDuplicatePointName
-      ? resolveUniquePointName(rawPtName, points, decrementName ? -1 : 1, obsListForDupCheck)
+      ? resolveUniquePointName(rawPtName, namingPoints, decrementName ? -1 : 1, obsListForDupCheck)
       : {name: rawPtName, wasDuplicate: false};
     const ptName = dupRes.name;
     const combinedSplitMeas: S5Telemetry | undefined =
@@ -708,7 +717,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
     const rawPtName =
       nextPointName.trim() || `P${String(recentPoints.length + 1).padStart(3, '0')}`;
     const dupRes = avoidDuplicatePointName
-      ? resolveUniquePointName(rawPtName, points, decrementName ? -1 : 1, obsListForDupCheck)
+      ? resolveUniquePointName(rawPtName, namingPoints, decrementName ? -1 : 1, obsListForDupCheck)
       : {name: rawPtName, wasDuplicate: false};
     const ptName = dupRes.name;
     const twoPtParams = {
@@ -1388,6 +1397,25 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                       )}
                     </span>
                   </button>
+                  {onOpenPointVisibility && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowHeaderMenu(false);
+                        onOpenPointVisibility();
+                      }}
+                      className={`w-full h-9 px-2.5 rounded-lg border text-xs font-bold flex items-center justify-between ${
+                        hiddenPointCount > 0
+                          ? 'bg-amber-50 border-[#CA8A04] text-[#92400E]'
+                          : 'bg-slate-50 border-slate-300 text-slate-800 hover:bg-slate-100'
+                      }`}
+                    >
+                      <span>表示する座標点を選択</span>
+                      <span className="font-mono text-[11px] font-extrabold">
+                        {points.length}/{totalPointCount ?? points.length}点
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
             </>
@@ -1401,10 +1429,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('plot')}
-            className={`min-h-[36px] px-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+            className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
               viewMode === 'plot'
-                ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                : 'text-slate-700 hover:bg-[#FEF9C3]/60'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                : 'border-transparent text-slate-700 hover:bg-[#FEF9C3]/60'
             }`}
           >
             <IconMapTool className="w-5 h-5 shrink-0" />
@@ -1413,10 +1441,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('numeric')}
-            className={`min-h-[36px] px-2.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+            className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 whitespace-nowrap transition-colors ${
               viewMode === 'numeric'
-                ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                : 'text-slate-700 hover:bg-[#FEF9C3]/60'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                : 'border-transparent text-slate-700 hover:bg-[#FEF9C3]/60'
             }`}
           >
             <IconNumericReadout className="w-5 h-5 shrink-0" />
@@ -1461,6 +1489,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
       )}
 
       {/* Body */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
       {viewMode === 'plot' ? (
         <div className="flex-1 min-h-0 flex flex-col bg-white">
           <div className="flex-1 min-h-0 bg-white">
@@ -1500,43 +1529,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
               className="h-full border-0 rounded-none"
             />
           </div>
-
-          {lastNotice && !obsResultModal && (
-            <div
-              className={`border-t px-3 py-1.5 flex items-center gap-1.5 text-xs font-extrabold shrink-0 ${
-                lastNotice.startsWith('測距エラー')
-                  ? 'bg-red-50 border-red-300 text-red-900'
-                  : 'bg-emerald-50 border-emerald-300 text-emerald-900'
-              }`}
-            >
-              {lastNotice.startsWith('測距エラー') ? (
-                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              )}
-              <span className="truncate">{lastNotice}</span>
-            </div>
-          )}
         </div>
       ) : (
         /* Scrollable Numeric Detail View (Pattern-A Warm Field Paper & Yellow Cards) */
         <div className="flex-1 overflow-y-auto p-3 md:px-6 md:py-3 space-y-2.5 bg-[#F6F5F0]">
-          {lastNotice && !obsResultModal && (
-            <div
-              className={`rounded-2xl border-2 px-3 py-2 flex items-center gap-1.5 text-xs font-extrabold ${
-                lastNotice.startsWith('測距エラー')
-                  ? 'bg-red-50 border-red-300 text-red-900'
-                  : 'bg-emerald-50 border-emerald-300 text-emerald-900'
-              }`}
-            >
-              {lastNotice.startsWith('測距エラー') ? (
-                <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              )}
-              <span className="truncate">{lastNotice}</span>
-            </div>
-          )}
           <div className="rounded-2xl bg-white border-2 border-amber-200 px-3 py-2 flex items-center justify-between text-[11px] shadow-xs">
             <span className="truncate text-slate-800 font-extrabold flex items-center gap-1.5">
               <IconObserveTile className="w-5 h-5 shrink-0" />
@@ -1644,7 +1640,7 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                   onClick={() => {
                     const free = resolveUniquePointName(
                       nextPointName,
-                      points,
+                      namingPoints,
                       1,
                       obsListForDupCheck
                     ).name;
@@ -1945,16 +1941,16 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
 
       {/* Special Observation Drawer (測定のみ / オフセット / 2点オフセット / 距離方向個別 / ポール) */}
       {showSpecialDrawer && (
-        <div className="bg-[#FEFCE8] border-t-2 border-[#EAB308] px-2.5 py-2 space-y-2 text-xs shrink-0 max-h-[46vh] overflow-y-auto">
+        <div className="absolute bottom-0 left-0 right-0 z-20 bg-[#FEFCE8]/98 border-t-2 border-[#EAB308] px-2.5 py-2 space-y-2 text-xs max-h-[46vh] overflow-y-auto shadow-xl">
           <div className="flex flex-wrap items-center justify-between gap-1.5">
             <div className="flex flex-wrap gap-1 bg-white p-1 rounded-2xl border border-amber-300 shadow-2xs">
               <button
                 type="button"
                 onClick={() => setSpecialTab('measure_only')}
-                className={`px-2 py-1.5 rounded-xl font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
+                className={`px-2 py-1.5 rounded-xl border font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
                   specialTab === 'measure_only'
-                    ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                    : 'text-slate-700 hover:bg-amber-50'
+                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                    : 'border-transparent text-slate-700 hover:bg-amber-50'
                 }`}
               >
                 <IconMeasureCrosshair className="w-4 h-4 shrink-0" />
@@ -1963,10 +1959,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setSpecialTab('offset')}
-                className={`px-2 py-1.5 rounded-xl font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
+                className={`px-2 py-1.5 rounded-xl border font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
                   specialTab === 'offset'
-                    ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                    : 'text-slate-700 hover:bg-amber-50'
+                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                    : 'border-transparent text-slate-700 hover:bg-amber-50'
                 }`}
               >
                 <IconOffsetTool className="w-4 h-4 shrink-0" />
@@ -1975,10 +1971,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setSpecialTab('two_pt_offset')}
-                className={`px-2 py-1.5 rounded-xl font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
+                className={`px-2 py-1.5 rounded-xl border font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
                   specialTab === 'two_pt_offset'
-                    ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                    : 'text-slate-700 hover:bg-amber-50'
+                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                    : 'border-transparent text-slate-700 hover:bg-amber-50'
                 }`}
               >
                 <IconTwoPtOffset className="w-4 h-4 shrink-0" />
@@ -1987,10 +1983,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setSpecialTab('split')}
-                className={`px-2 py-1.5 rounded-xl font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
+                className={`px-2 py-1.5 rounded-xl border font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
                   specialTab === 'split'
-                    ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                    : 'text-slate-700 hover:bg-amber-50'
+                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                    : 'border-transparent text-slate-700 hover:bg-amber-50'
                 }`}
               >
                 <IconSplitObs className="w-4 h-4 shrink-0" />
@@ -1999,10 +1995,10 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
               <button
                 type="button"
                 onClick={() => setSpecialTab('pole')}
-                className={`px-2 py-1.5 rounded-xl font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
+                className={`px-2 py-1.5 rounded-xl border font-extrabold whitespace-nowrap text-[11px] flex items-center gap-1 ${
                   specialTab === 'pole'
-                    ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                    : 'text-slate-700 hover:bg-amber-50'
+                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                    : 'border-transparent text-slate-700 hover:bg-amber-50'
                 }`}
               >
                 <IconPoleHeight className="w-4 h-4 shrink-0" />
@@ -2400,20 +2396,40 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
         </div>
       )}
 
-      {/* Most Recent Observation Indicator */}
-      {latestUndo && !showSpecialDrawer && (
-        <div className="bg-[#FEFCE8] border-t border-amber-200 px-2.5 py-1 flex items-center justify-between gap-2 text-xs shrink-0">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span className="text-[10.5px] font-bold text-[#92400E] shrink-0">直前記録:</span>
-            <span className="font-mono font-extrabold text-slate-950 truncate">
-              {latestUndo.pointName}
-            </span>
-            <span className="text-[10.5px] font-semibold text-slate-500 truncate">
-              ({latestUndo.code} · {latestUndo.timestamp})
-            </span>
-          </div>
+      {/* Most Recent Observation Indicator & Floating Toast inside body wrapper */}
+      {latestUndo && !showSpecialDrawer && !(lastNotice && !obsResultModal) && (
+        <div className="pointer-events-none absolute bottom-1.5 left-2 z-10 max-w-[calc(100%-96px)] bg-[#FEFCE8]/95 border border-amber-300 rounded-lg px-2 py-0.5 flex items-center gap-1.5 text-xs shadow-sm">
+          <span className="text-[10px] font-bold text-[#92400E] shrink-0">直前:</span>
+          <span className="font-mono font-extrabold text-slate-950 truncate">
+            {latestUndo.pointName}
+          </span>
+          <span className="text-[10px] font-semibold text-slate-500 truncate">
+            ({latestUndo.code} · {latestUndo.timestamp})
+          </span>
         </div>
       )}
+
+      {lastNotice && !obsResultModal && (
+        <div
+          className={`pointer-events-none absolute z-30 rounded-xl border-2 px-3 py-1.5 flex items-center gap-1.5 text-xs font-extrabold shadow-md ${
+            viewMode === 'plot'
+              ? 'bottom-1.5 left-2 right-24'
+              : 'top-2 left-3 right-3'
+          } ${
+            lastNotice.startsWith('測距エラー')
+              ? 'bg-red-50/95 border-red-300 text-red-900'
+              : 'bg-emerald-50/95 border-emerald-300 text-emerald-900'
+          }`}
+        >
+          {lastNotice.startsWith('測距エラー') ? (
+            <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          )}
+          <span className="truncate">{lastNotice}</span>
+        </div>
+      )}
+      </div>
 
       {/* Bottom 3-Button Action Bar: 連続 | 観測 | 特殊観測 (Pattern A) */}
       <div className="bg-white border-t-2 border-[#EAB308] px-2 py-2 shrink-0 space-y-1">
@@ -2925,15 +2941,15 @@ export const MeasureTopoPanel: React.FC<MeasureTopoPanelProps> = ({
                   value={nameDraft}
                   onChange={(e) => setNameDraft(e.target.value)}
                   className={`w-full h-11 px-3 rounded-lg border font-mono text-base font-extrabold ${
-                    isDuplicatePointName(nameDraft, points, obsListForDupCheck)
+                    isDuplicatePointName(nameDraft, namingPoints, obsListForDupCheck)
                       ? 'bg-red-50 border-red-400 text-red-700'
                       : 'bg-slate-50 border-slate-300 text-slate-900'
                   }`}
                 />
-                {isDuplicatePointName(nameDraft, points, obsListForDupCheck) && (() => {
+                {isDuplicatePointName(nameDraft, namingPoints, obsListForDupCheck) && (() => {
                   const suggested = resolveUniquePointName(
                     nameDraft,
-                    points,
+                    namingPoints,
                     1,
                     obsListForDupCheck
                   ).name;

@@ -1,0 +1,314 @@
+Android
+r27d
+13750724
+y~ *
+__cxa_finalize
+__cxa_atexit
+createDriver
+_Znwm
+_ZN7SSeries13SSeriesDriverC1Ev
+_ZdlPv
+_ZN7SSeries13SSeriesDriverC2Ev
+_ZN3SSI10DriverBaseC2Ev
+_ZTVN7SSeries13SSeriesDriverE
+_ZN7SSeries21SSeriesDriverMetadataC1Ev
+_ZN3SSI10DriverBaseD2Ev
+_ZN7SSeries13SSeriesDriverD2Ev
+_ZN7SSeries21SSeriesDriverMetadataD1Ev
+_ZN7SSeries13SSeriesDriverD0Ev
+_ZN7SSeries13SSeriesDriverD1Ev
+_ZNK7SSeries13SSeriesDriver20getDriverInformationEv
+_ZN7SSeries13SSeriesDriver12createSensorEv
+_ZNK7SSeries21SSeriesDriverMetadata14getLicenseNameEv
+_ZN7SSeries13SSeriesSensorC1ENSt6__ndk112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEPN3SSI10DriverBaseE
+__stack_chk_fail
+__cxa_allocate_exception
+_ZTISt12length_error
+_ZNSt12length_errorD1Ev
+__cxa_throw
+__cxa_free_exception
+_ZNSt11logic_errorC2EPKc
+_ZTVSt12length_error
+_ZNSt20bad_array_new_lengthC1Ev
+_ZTISt20bad_array_new_length
+_ZNSt20bad_array_new_lengthD1Ev
+_ZTIN7SSeries13SSeriesDriverE
+_ZNK3SSI10DriverBase21getApplicationLicenseEv
+_ZN3SSI10DriverBase21setApplicationLicenseEPNS_19IApplicationLicenseE
+_ZN3SSI10DriverBase13destroySensorERNS_7ISensorE
+_ZNK3SSI10DriverBase14getLogFilePathEv
+_ZN3SSI10DriverBase14setLogFilePathEPKc
+_ZTSN7SSeries13SSeriesDriverE
+_ZTVN10__cxxabiv120__si_class_type_infoE
+_ZTIN3SSI10DriverBaseE
+__gxx_personality_v0
+_ZN7SSeries13SSeriesSensorC2ENSt6__ndk112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEPN3SSI10DriverBaseE
+_ZNSt6__ndk112basic_stringIcNS_11char_traitsIcEENS_9allocatorIcEEE25__init_copy_ctor_externalEPKcm
+_ZN3SSI17CarpoTSSensorBaseC2ENSt6__ndk112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEEPNS_10DriverBaseE
+_ZTVN7SSeries13SSeriesSensorE
+memchr
+_ZN3SSI17CarpoTSSensorBase17addConnectionTypeENS_14ConnectionTypeEbb
+CreateDrvTrimbleSSeries
+_ZN3SSI15CarpoSensorBase12GetStatusLogEv
+_ZN3SSI17CarpoTSSensorBaseD2Ev
+_ZN7SSeries13SSeriesSensorD2Ev
+__android_log_print
+_ZN3SSI10SensorBase17disableInterfacesEv
+_ZN3SSI17CarpoTSSensorBase13deleteRawLinkEv
+_ZN3SSI17CarpoTSSensorBase30releaseConnectionEventListenerEv
+__cxa_begin_catch
+_ZSt9terminatev
+_ZThn208_N7SSeries13SSeriesSensorD1Ev
+_ZN7SSeries13SSeriesSensorD1Ev
+_ZN7SSeries13SSeriesSensorD0Ev
+_ZThn208_N7SSeries13SSeriesSensorD0Ev
+_ZN7SSeries13SSeriesSensor16enableInterfacesEv
+_ZN3SSI17CarpoTSSensorBase16testUserRightsTSEv
+_ZN3SSI17CarpoTSSensorBase18enableTSInterfacesEb
+_ZN3SSI9SsiVisionC1ER21CTachymeterDriverBase
+_ZN3SSI10SensorBase12addInterfaceEPNS_13ISsiInterfaceE
+_ZN3SSI15SsiCarpoScannerC1ER21CTachymeterDriverBase
+_ZNK7SSeries13SSeriesSensor25createConnectionParameterEN3SSI23ConnectionParameterTypeE
+_ZN3SSI37ConnectionParameterDiagnosticSettingsC1Ev
+_ZN3SSI32ConnectionParameterTCPIPSettingsC1Ev
+_ZN3SSI33ConnectionParameterSerialSettingsC1Ev
+_ZN3SSI22ConnectionParameterPukC1Ev
+_ZN3SSI36ConnectionParameterBluetoothSettingsC1Ev
+_ZN3SSI32ConnectionParameterRadioSettingsC1Eiiiiii
+_ZN3SSI30ConnectionParameterUSBSettingsC1Eii
+_ZN3SSI22ConnectionParameterPinC1Ev
+_ZN3SSI31ConnectionParameterSerialNumberC1Ev
+_ZN3SSI25InvalidParameterExceptionC1EPKc
+_ZTIN3SSI25InvalidParameterExceptionE
+_ZN3SSI12SsiExceptionD2Ev
+_ZN7SSeries13SSeriesSensor7connectERKN3SSI18ConnectionSettingsE
+_ZN3SSI15CarpoSensorBase20LogPrepareConnectionEv
+_ZN3SSI10SensorBase7connectERKNS_18ConnectionSettingsE
+_ZN3SSI14ProgressUpdate9setCancelEb
+_ZN3SSI10SensorBase18setConnectionStateEN6Common15ConnectionStateEb
+_ZNK3SSI18ConnectionSettings17getConnectionTypeEv
+_ZN3SSI17CarpoTSSensorBase13createRawLinkERKNS_18ConnectionSettingsEbbj
+_ZN3SSI17CarpoTSSensorBase26addConnectionEventListenerEv
+_ZN31CTotalStationConnectionSettingsC1Ev
+_ZNK3SSI18ConnectionSettings22hasConnectionParameterENS_23ConnectionParameterTypeE
+_ZNK3SSI18ConnectionSettings22getConnectionParameterENS_23ConnectionParameterTypeE
+_ZN3SSI37ConnectionParameterDiagnosticSettings3getERKNSt6__ndk112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE
+_ZN3SSI15CarpoSensorBase22SetTrafficLoggingLevelERKNSt6__ndk112basic_stringIcNS1_11char_traitsIcEENS1_9allocatorIcEEEE
+strncpy
+_ZN3SSI15CarpoSensorBase18LogStartConnectionEv
+_ZN3SSI21CarpoCodesToException12throwIfErrorEPKci
+_ZN3SSI15CarpoSensorBase10LogSuccessEv
+_ZN3SSI15CarpoSensorBase15LogFinalSuccessEb
+_ZN31CTotalStationConnectionSettingsD1Ev
+_ZN3SSI26OperationCanceledExceptionC1Ev
+_ZTIN3SSI26OperationCanceledExceptionE
+memmove
+_ZTIN7SSeries13SSeriesSensorE
+_ZNK3SSI10SensorBase23listSupportedInterfacesEv
+_ZNK3SSI10SensorBase12getInterfaceENS_16SsiInterfaceTypeE
+_ZNK3SSI10SensorBase24isInterfaceTypeSupportedENS_16SsiInterfaceTypeE
+_ZN3SSI10SensorBase33addConnectionStateChangedListenerERN6Common31IConnectionStateChangedListenerE
+_ZN3SSI10SensorBase36removeConnectionStateChangedListenerERN6Common31IConnectionStateChangedListenerE
+_ZNK3SSI17CarpoTSSensorBase21getConnectionSettingsEv
+_ZNK3SSI10SensorBase18getConnectionStateEv
+_ZNK3SSI10SensorBase25isConnectionTypeSupportedENS_14ConnectionTypeE
+_ZNK3SSI10SensorBase34isConnectionParameterTypeSupportedENS_14ConnectionTypeENS_23ConnectionParameterTypeE
+_ZNK3SSI10SensorBase28listSupportedConnectionTypesEv
+_ZNK3SSI10SensorBase37listSupportedConnectionParameterTypesENS_14ConnectionTypeE
+_ZN3SSI17CarpoTSSensorBase13cancelConnectEv
+_ZN3SSI17CarpoTSSensorBase10disconnectEv
+_ZNK3SSI10SensorBase28listSupportedDisconnectModesEv
+_ZNK3SSI10SensorBase11isSupportedENS_14DisconnectModeE
+_ZN3SSI17CarpoTSSensorBase10disconnectENS_14DisconnectModeE
+_ZN3SSI10SensorBase9getDriverEv
+_ZN3SSI17CarpoTSSensorBase35onTotalStationConnectionEventUpdateER18CommunicationError
+_ZThn208_N3SSI17CarpoTSSensorBase35onTotalStationConnectionEventUpdateER18CommunicationError
+_ZTSN3SSI25InvalidParameterExceptionE
+_ZTIN3SSI12SsiExceptionE
+_ZTSN3SSI26OperationCanceledExceptionE
+_ZTSN7SSeries13SSeriesSensorE
+_ZTIN3SSI17CarpoTSSensorBaseE
+_ZN7SSeries21SSeriesDriverMetadataC2Ev
+_ZTVN7SSeries21SSeriesDriverMetadataE
+_ZN7SSeries21SSeriesDriverMetadataD2Ev
+_ZN3SSI18IDriverInformationD2Ev
+_ZN7SSeries21SSeriesDriverMetadataD0Ev
+_ZNK7SSeries21SSeriesDriverMetadata11getUniqueIdEv
+_ZNK7SSeries21SSeriesDriverMetadata14getDisplayNameEv
+_ZNK7SSeries21SSeriesDriverMetadata10getVersionEv
+_ZNK7SSeries21SSeriesDriverMetadata12getCopyrightEv
+_ZTIN7SSeries21SSeriesDriverMetadataE
+_ZTSN7SSeries21SSeriesDriverMetadataE
+_ZTIN3SSI18IDriverInformationE
+free
+fwrite
+pthread_rwlock_unlock
+memcpy
+memset
+malloc
+fprintf
+abort
+__sF
+pthread_rwlock_rdlock
+syscall
+pthread_rwlock_wrlock
+getpid
+fflush
+dl_iterate_phdr
+libc.so
+LIBC
+libdl.so
+libTrimble.Contracts.so
+libTrimble.Ssi.Interfaces.Common.so
+libTrimble.Ssi.Interfaces.TotalStation.so
+libTrimble.Ssi.Interfaces.Vision.so
+libTrimble.Ssi.Interfaces.Scanner.so
+libTrimble.Ssi.Driver.DriverCommon.Common.so
+libTrimble.Ssi.Driver.DriverCommon.TotalStation.so
+libTrimble.Ssi.Driver.DriverCommon.Vision.so
+libTrimble.Ssi.Driver.DriverCommon.Scanner.so
+libTrimble.Ssi.Driver.CarpoBased.Common.so
+libTrimble.Ssi.Driver.CarpoBased.TotalStation.so
+libTrimble.Ssi.Driver.CarpoBased.Vision.so
+libTrimble.Ssi.Driver.CarpoBased.Scanner.so
+libDRV_TrimbleCommon.so
+libDRV_TrimbleSSeries.so
+liblog.so
+libm.so
+libc++_shared.so
+libTrimble.Ssi.Driver.CarpoBased.Driver.SSeries.so
+N7SSeries13SSeriesDriverE
+Destructor SSeriesSensor End
+libunwind: %s - %s
+DW_EH_PE_funcrel pointer encoding not supported
+POWERCHECK
+2EF51537-5632-4164-8812-3991D9A23BC3
+getSavedFloatRegister
+libunwind: malformed DW_CFA_def_cfa DWARF unwind, reg too big
+libunwind: malformed DW_CFA_val_offset DWARF unwind, reg (%lu) out of range
+CIE version is not 1 or 3
+Trimble SSeries Driver
+2025.1.28471.52
+_Unwind_Resume() can't return
+libunwind: malformed DW_CFA_def_cfa_sf DWARF unwind, reg too big
+Can't binary search on variable length encoded data.
+getULEB128
+libunwind: malformed DW_CFA_offset_extended DWARF unwind, reg too big
+FDE has zero length
+APPCONTROLSPOWERSUPPLY
+truncated uleb128 expression
+libunwind: unsupported .eh_frame_hdr version: %u at %lx
+unsupported arm64 register
+unsupported restore location for register
+getTableEntrySize
+truncated sleb128 expression
+DW_OP_piece not implemented
+evaluateExpression
+unwind_phase2
+malformed uleb128 expression
+unsupported restore location for float register
+libunwind: malformed DW_CFA_register DWARF unwind, reg2 too big
+DW_EH_PE_aligned pointer encoding not supported
+getSavedRegister
+getRegister
+FDE is really a CIE
+libunwind: malformed DW_CFA_expression DWARF unwind, reg too big
+libunwind: malformed DW_CFA_offset_extended_sf DWARF unwind, reg too big
+Invalid ConnectionParameterType
+unknown pointer encoding
+getSLEB128
+DW_OP_deref_size with bad size
+during phase1 personality function said it would stop here, but now in phase2 it did not stop here
+libunwind: unsupported .eh_frame_hdr at %lx: need at least 4 bytes of data but only got %zd
+setRegister
+TrimbleSSeries
+libunwind: malformed DW_CFA_restore_extended DWARF unwind, reg too big
+DW_EH_PE_textrel pointer encoding not supported
+DWARF opcode not implemented
+libunwind: malformed DW_CFA_val_expression DWARF unwind, reg too big
+vector
+unknown register
+GETSERVICELOG
+Could not connect
+DW_EH_PE_datarel is invalid with a datarelBase of 0
+Unknown DWARF encoding for search table.
+basic_string
+libunwind: malformed DW_CFA_GNU_negative_offset_extended DWARF unwind, reg too big
+libunwind: malformed DW_CFA_register DWARF unwind, reg too big
+libunwind: malformed DW_CFA_def_cfa_register DWARF unwind, reg too big
+_Unwind_Resume
+libunwind: malformed DW_CFA_undefined DWARF unwind, reg too big
+CIE ID is not zero
+SSI_NATIVE
+CIE start does not match
+Copyright (c) 2020, Trimble Inc.
+libunwind: malformed DW_CFA_val_offset_sf DWARF unwind, reg too big
+getEncodedP
+DW_OP_fbreg not implemented
+Destructor SSeriesSensor Start
+LOGTRAFFIC
+DELSERVICELOG
+libunwind: malformed DW_CFA_same_value DWARF unwind, reg too big
+N3SSI25InvalidParameterExceptionE
+N3SSI26OperationCanceledExceptionE
+N7SSeries13SSeriesSensorE
+N7SSeries21SSeriesDriverMetadataE
+zPLR
+hbB9I
+bbD9
+bbD9
+bbD9
+hbD9h
+bbD9
+6`n@
+bbD9
+hbD9h
+hbB9j.J
+c@9h
+9Iq@
+9Ia@
+1Mzk
+4h~@
+zjxk
+b@9`
+`1Jz
+`1Nz
+q@9h
+`1Nz
+1KzJ
+%@x(
+M{kx
+QhN(
+ThN+
+1Kz)
+1KzJ
+ThN 
+TjN 
+TIC@
+Android (13691557, +pgo, +bolt, +lto, +mlgo, based on r522817d) clang version 18.0.4 (https://android.googlesource.com/toolchain/llvm-project d8003a456d14a3deb8054cdaa529ffbf02d9b262)
+Android (13691557, based on r522817d) clang version 18.0.4 (https://android.googlesource.com/toolchain/llvm-project d8003a456d14a3deb8054cdaa529ffbf02d9b262)
+Linker: LLD 18.0.4
+.fini_array
+.text
+.got
+.comment
+.note.android.ident
+.got.plt
+.rela.plt
+.bss
+.dynstr
+.eh_frame_hdr
+.gnu.version_r
+.data.rel.ro
+.rela.dyn
+.gnu.version
+.dynsym
+.gnu.hash
+.relro_padding
+.eh_frame
+.gcc_except_table
+.note.gnu.build-id
+.dynamic
+.shstrtab
+.rodata
+.data

@@ -1,5 +1,5 @@
 import React, {useMemo, useState} from 'react';
-import {CheckCircle2, Home, Move, Redo2, Ruler, Trash2, Undo2} from 'lucide-react';
+import {CheckCircle2, Eye, EyeOff, Home, Move, Redo2, Ruler, Trash2, Undo2} from 'lucide-react';
 import {
   BackgroundMapType,
   CadMemo,
@@ -84,6 +84,9 @@ interface PlaneTablePanelProps {
   onOpenCameraForPoint?: (pt: SurveyPoint) => void;
   onUnlinkPointPhotos?: (pt: SurveyPoint) => void;
   onExitToHome?: () => void;
+  totalPointCount?: number;
+  hiddenPointCount?: number;
+  onOpenPointVisibility?: () => void;
 }
 
 type PlaneTableMode =
@@ -170,6 +173,9 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
   onOpenCameraForPoint,
   onUnlinkPointPhotos,
   onExitToHome,
+  totalPointCount,
+  hiddenPointCount = 0,
+  onOpenPointVisibility,
 }) => {
   const [activeTool, setActiveTool] = useState<PlaneTableMode>('pan');
   const [activeLineColor, setActiveLineColor] = useState<string | null>(null);
@@ -315,7 +321,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('pan')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'pan'
-                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold shadow-xs'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-50'
             }`}
           >
@@ -328,7 +334,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('draw_line')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'draw_line'
-                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold shadow-xs'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-50'
             }`}
           >
@@ -341,7 +347,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('add_point')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'add_point'
-                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold shadow-xs'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-50'
             }`}
           >
@@ -354,7 +360,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('draw_rect')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'draw_rect'
-                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold shadow-xs'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-50'
             }`}
           >
@@ -367,7 +373,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('parallel_line')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'parallel_line'
-                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold shadow-xs'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-50'
             }`}
           >
@@ -380,7 +386,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('add_memo')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'add_memo'
-                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold shadow-xs'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-50'
             }`}
           >
@@ -393,7 +399,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('place_structure')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'place_structure'
-                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold shadow-xs'
+                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-amber-50'
             }`}
           >
@@ -406,7 +412,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('measure_tape')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'measure_tape'
-                ? 'bg-sky-600 border-sky-700 text-white font-extrabold shadow-xs'
+                ? 'bg-sky-600 border-sky-700 text-white shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-sky-50'
             }`}
           >
@@ -419,7 +425,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
             onClick={() => selectTool('delete_item')}
             className={`min-h-[46px] px-1 py-1 rounded-xl border text-[10.5px] font-bold flex flex-col items-center justify-center gap-0.5 leading-tight transition-colors ${
               activeTool === 'delete_item'
-                ? 'bg-red-600 border-red-700 text-white font-extrabold shadow-xs'
+                ? 'bg-red-600 border-red-700 text-white shadow-xs'
                 : 'bg-slate-50 border-slate-200 text-red-700 hover:bg-red-50'
             }`}
           >
@@ -454,9 +460,9 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
                     aria-label={`線色: ${preset.label}`}
                     title={preset.label}
                     style={{backgroundColor: preset.hex}}
-                    className={`w-6 h-6 rounded-md border transition-transform ${
+                    className={`w-6 h-6 rounded-md border ${
                       selected
-                        ? 'border-slate-950 ring-2 ring-slate-900 scale-110'
+                        ? 'border-slate-950 ring-2 ring-slate-900 ring-offset-1'
                         : 'border-white/90 opacity-90 hover:opacity-100'
                     }`}
                   />
@@ -464,11 +470,33 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
               })}
             </div>
           </div>
-          <span className="text-[10.5px] font-bold text-slate-600 whitespace-nowrap">
-            {activeLineColor
-              ? `選択中: ${LINE_COLOR_PRESETS.find((p) => p.hex === activeLineColor)?.label ?? activeLineColor}`
-              : '選択中: 線種標準色'}
-          </span>
+          <div className="flex items-center gap-1.5 ml-auto">
+            {onOpenPointVisibility && (
+              <button
+                type="button"
+                onClick={onOpenPointVisibility}
+                title="図面・一覧に表示する座標点を選択"
+                className={`h-6 px-2 rounded-md border text-[10.5px] font-extrabold flex items-center gap-1 whitespace-nowrap ${
+                  hiddenPointCount > 0
+                    ? 'bg-amber-200 border-[#CA8A04] text-slate-950'
+                    : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {hiddenPointCount > 0 ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                <span>
+                  表示点 {points.length}
+                  {typeof totalPointCount === 'number' && totalPointCount !== points.length
+                    ? `/${totalPointCount}`
+                    : ''}
+                </span>
+              </button>
+            )}
+            <span className="text-[10.5px] font-bold text-slate-600 whitespace-nowrap">
+              {activeLineColor
+                ? `選択中: ${LINE_COLOR_PRESETS.find((p) => p.hex === activeLineColor)?.label ?? activeLineColor}`
+                : '選択中: 線種標準色'}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -561,9 +589,9 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
           className="h-full border-0 rounded-none"
         />
 
-        {/* Tape / Area Quick Readout Strip */}
+        {/* Tape / Area Quick Readout Strip (overlay so canvas never shifts) */}
         {activeTool === 'measure_tape' && (
-          <div className="bg-white border-t border-sky-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+          <div className="absolute bottom-2 left-2 right-2 z-20 rounded-xl bg-white/95 border border-sky-300 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs shadow-lg">
             <div className="min-w-0 space-y-0.5">
               {!tapeStats ? (
                 <div className="font-bold text-slate-600">
@@ -609,7 +637,7 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
                           title={preset.label}
                           style={{backgroundColor: preset.hex}}
                           className={`w-5 h-5 rounded-md ${preset.swatchClass} border ${
-                            selected ? 'border-slate-950 ring-2 ring-slate-900 scale-110' : 'border-white/80 opacity-85'
+                            selected ? 'border-slate-950 ring-2 ring-slate-900 ring-offset-1' : 'border-white/80 opacity-85'
                           }`}
                         />
                       );
@@ -649,7 +677,11 @@ export const PlaneTablePanel: React.FC<PlaneTablePanelProps> = ({
         )}
 
         {notice && (
-          <div className="absolute left-1/2 -translate-x-1/2 bottom-12 z-30 px-3 py-1.5 rounded-full bg-emerald-700 text-white shadow-lg text-xs font-extrabold flex items-center gap-1.5 pointer-events-none">
+          <div
+            className={`absolute left-1/2 -translate-x-1/2 z-30 px-3 py-1.5 rounded-full bg-emerald-700 text-white shadow-lg text-xs font-extrabold flex items-center gap-1.5 pointer-events-none ${
+              activeTool === 'measure_tape' ? 'bottom-16' : 'bottom-12'
+            }`}
+          >
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{notice}</span>
           </div>

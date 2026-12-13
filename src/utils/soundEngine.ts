@@ -2,6 +2,8 @@ import {SoundSettings, VoiceGender} from '../types/survey';
 
 export const DEFAULT_BEEP_VOLUME = 80;
 export const DEFAULT_VOICE_VOLUME = 100;
+export const DEFAULT_VOICE_RATE = 1.05;
+export const DEFAULT_VOICE_PITCH = 1.0;
 
 let sharedAudioCtx: AudioContext | null = null;
 let pendingSpeechTimer: number | null = null;
@@ -18,12 +20,29 @@ function clampVolumePct(val: number | undefined, fallback: number): number {
   return Math.max(0, Math.min(100, val));
 }
 
+function clampRange(val: number | undefined, fallback: number, min: number, max: number): number {
+  if (typeof val !== 'number' || !Number.isFinite(val)) return fallback;
+  return Math.round(Math.max(min, Math.min(max, val)) * 100) / 100;
+}
+
 export function getBeepVolumePct(sound?: SoundSettings): number {
   return clampVolumePct(sound?.beepVolume, DEFAULT_BEEP_VOLUME);
 }
 
 export function getVoiceVolumePct(sound?: SoundSettings): number {
   return clampVolumePct(sound?.voiceVolume, DEFAULT_VOICE_VOLUME);
+}
+
+export function getVoiceRate(sound?: SoundSettings): number {
+  return clampRange(sound?.voiceRate, DEFAULT_VOICE_RATE, 0.6, 1.6);
+}
+
+export function getVoicePitch(sound?: SoundSettings): number {
+  return clampRange(sound?.voicePitch, DEFAULT_VOICE_PITCH, 0.7, 1.4);
+}
+
+export function getVoiceName(sound?: SoundSettings): string {
+  return sound?.voiceName?.trim() || 'auto';
 }
 
 function getAudioCtx(): AudioContext | null {
@@ -274,15 +293,96 @@ export function stopAllSpeech() {
   activeUtterance = null;
 }
 
+export interface AvailableJaVoice {
+  name: string;
+  label: string;
+  lang: string;
+  source: 'android' | 'web';
+}
+
+export function getAvailableJaVoices(): AvailableJaVoice[] {
+  if (typeof window === 'undefined') return [];
+  const androidBridge = (
+    window as unknown as {
+      AndroidS5Bridge?: {
+        getJaVoicesJson?: () => string;
+      };
+    }
+  ).AndroidS5Bridge;
+  if (androidBridge?.getJaVoicesJson) {
+    try {
+      const raw = androidBridge.getJaVoicesJson();
+      const parsed = JSON.parse(raw) as Array<{name?: string; label?: string; lang?: string}>;
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((v) => typeof v.name === 'string' && v.name.trim().length > 0)
+          .map((v) => ({
+            name: v.name!.trim(),
+            label: v.label?.trim() || v.name!.trim(),
+            lang: v.lang?.trim() || 'ja-JP',
+            source: 'android' as const,
+          }));
+      }
+    } catch {
+      // fall through
+    }
+  }
+  if ('speechSynthesis' in window) {
+    try {
+      const voices = window.speechSynthesis.getVoices();
+      const ja = voices.filter((v) => v.lang.toLowerCase().startsWith('ja'));
+      return ja.map((v) => ({
+        name: v.name,
+        label: v.name,
+        lang: v.lang,
+        source: 'web' as const,
+      }));
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export interface SpeakJaOptions {
+  rate?: number;
+  pitch?: number;
+  voiceName?: string;
+}
+
 export function speakJa(
   text: string,
-  gender: VoiceGender = 'female',
-  voiceVolumePct: number = DEFAULT_VOICE_VOLUME
+  genderOrSound: VoiceGender | SoundSettings = 'female',
+  voiceVolumePct?: number,
+  options?: SpeakJaOptions
 ) {
   if (typeof window === 'undefined' || !text.trim()) return;
-  const vol = clampVolumePct(voiceVolumePct, DEFAULT_VOICE_VOLUME);
+  const isSoundObj = typeof genderOrSound === 'object' && genderOrSound !== null;
+  const gender: VoiceGender = isSoundObj ? genderOrSound.voiceGender : genderOrSound;
+  const vol = clampVolumePct(
+    isSoundObj ? voiceVolumePct ?? getVoiceVolumePct(genderOrSound) : voiceVolumePct,
+    DEFAULT_VOICE_VOLUME
+  );
   if (vol <= 0) return;
   const volFloat = vol / 100;
+  const rate = clampRange(
+    options?.rate ?? (isSoundObj ? getVoiceRate(genderOrSound) : DEFAULT_VOICE_RATE),
+    DEFAULT_VOICE_RATE,
+    0.6,
+    1.6
+  );
+  const pitchMul = clampRange(
+    options?.pitch ?? (isSoundObj ? getVoicePitch(genderOrSound) : DEFAULT_VOICE_PITCH),
+    DEFAULT_VOICE_PITCH,
+    0.7,
+    1.4
+  );
+  const voiceName =
+    options?.voiceName ?? (isSoundObj ? getVoiceName(genderOrSound) : 'auto');
+  const effectivePitch = Math.max(
+    0.5,
+    Math.min(2.0, (gender === 'male' ? 0.85 : 1.08) * pitchMul)
+  );
 
   // Prefer Android native TextToSpeech when running inside Android APK WebView
   const androidBridge = (
@@ -290,9 +390,25 @@ export function speakJa(
       AndroidS5Bridge?: {
         speakJa?: (text: string, gender: string) => void;
         speakJaWithVolume?: (text: string, gender: string, volume: number) => void;
+        speakJaWithOptions?: (
+          text: string,
+          gender: string,
+          volume: number,
+          rate: number,
+          pitch: number,
+          voiceName: string
+        ) => void;
       };
     }
   ).AndroidS5Bridge;
+  if (androidBridge?.speakJaWithOptions) {
+    try {
+      androidBridge.speakJaWithOptions(text, gender, volFloat, rate, effectivePitch, voiceName);
+      return;
+    } catch {
+      // fall through
+    }
+  }
   if (androidBridge?.speakJaWithVolume) {
     try {
       androidBridge.speakJaWithVolume(text, gender, volFloat);
@@ -323,21 +439,29 @@ export function speakJa(
       utt.lang = 'ja-JP';
       const voices = synth.getVoices();
       const jaVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('ja'));
-      if (jaVoices.length > 0) {
+      if (voiceName !== 'auto') {
+        const chosen =
+          jaVoices.find((v) => v.name === voiceName) ||
+          voices.find((v) => v.name === voiceName);
+        if (chosen) {
+          utt.voice = chosen;
+        }
+      }
+      if (!utt.voice && jaVoices.length > 0) {
         if (gender === 'male') {
           const male =
-            jaVoices.find((v) => /otoya|ichiro|keita|male|man/i.test(v.name)) ||
+            jaVoices.find((v) => /otoya|ichiro|keita|naoki|male|man|jad/i.test(v.name)) ||
             jaVoices[jaVoices.length - 1];
           utt.voice = male;
         } else {
           const female =
-            jaVoices.find((v) => /kyoko|nanami|haruka|sayaka|female|woman/i.test(v.name)) ||
+            jaVoices.find((v) => /kyoko|nanami|haruka|sayaka|female|woman|jac/i.test(v.name)) ||
             jaVoices[0];
           utt.voice = female;
         }
       }
-      utt.pitch = gender === 'male' ? 0.85 : 1.08;
-      utt.rate = 1.05;
+      utt.pitch = effectivePitch;
+      utt.rate = rate;
       utt.volume = volFloat;
 
       activeUtterance = utt;
@@ -393,14 +517,13 @@ export function speakJa(
 
 export function triggerObserveFeedback(sound: SoundSettings, pointName: string) {
   const beepVol = getBeepVolumePct(sound);
-  const voiceVol = getVoiceVolumePct(sound);
   if (sound.measureSuccess === 'beep') {
     playSuccessBeep(sound);
   } else {
     vibrateDevice([40, 35, 65], sound);
   }
   if (sound.observeRecordGuide === 'voice') {
-    speakJa(`${pointName}、記録しました`, sound.voiceGender, voiceVol);
+    speakJa(`${pointName}、記録しました`, sound);
   } else if (sound.observeRecordGuide === 'beep') {
     playTone(1567.98, 0.14, 0.075, 0.22, beepVol, 'triangle');
   }
@@ -408,25 +531,23 @@ export function triggerObserveFeedback(sound: SoundSettings, pointName: string) 
 
 export function triggerStakeGuideFeedback(sound: SoundSettings, phrase: string) {
   const beepVol = getBeepVolumePct(sound);
-  const voiceVol = getVoiceVolumePct(sound);
   vibrateDevice([35, 30, 55], sound);
   if (sound.stakeDistanceGuide === 'beep') {
     playTone(1174.66, 0.12, 0.075, 0, beepVol, 'triangle');
   } else if (sound.stakeDistanceGuide === 'voice') {
-    speakJa(phrase, sound.voiceGender, voiceVol);
+    speakJa(phrase, sound);
   }
 }
 
 export function triggerOriginTieFeedback(sound: SoundSettings, phrase: string) {
   const beepVol = getBeepVolumePct(sound);
-  const voiceVol = getVoiceVolumePct(sound);
   if (sound.originComplete === 'beep') {
     playOriginBeep(sound);
   } else {
     vibrateDevice([50, 40, 80], sound);
   }
   if (sound.originTieGuide === 'voice') {
-    speakJa(phrase, sound.voiceGender, voiceVol);
+    speakJa(phrase, sound);
   } else if (sound.originTieGuide === 'beep') {
     playTone(1480, 0.14, 0.08, 0.25, beepVol, 'triangle');
   }
@@ -439,7 +560,6 @@ export function triggerConnectionFeedback(
 ) {
   const mode = sound.connectionGuide ?? 'voice';
   const beepVol = getBeepVolumePct(sound);
-  const voiceVol = getVoiceVolumePct(sound);
   if (kind === 'connected') {
     playSuccessBeep(sound);
   } else if (kind === 'verified') {
@@ -454,7 +574,7 @@ export function triggerConnectionFeedback(
   }
 
   if (mode === 'voice') {
-    speakJa(phrase, sound.voiceGender, voiceVol);
+    speakJa(phrase, sound);
   } else if (mode === 'beep' && (kind === 'connected' || kind === 'verified')) {
     playTone(1567.98, 0.13, 0.075, 0.22, beepVol, 'triangle');
   }
@@ -465,11 +585,10 @@ export function triggerPrismLockFeedback(
   phrase = 'プリズムをキャッチしました'
 ) {
   const mode = sound.connectionGuide ?? 'voice';
-  const voiceVol = getVoiceVolumePct(sound);
   playPrismLockBeep(sound);
   vibrateDevice([70, 45, 110], sound);
   if (mode === 'voice') {
-    speakJa(phrase, sound.voiceGender, voiceVol);
+    speakJa(phrase, sound);
   }
 }
 

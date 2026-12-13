@@ -76,7 +76,12 @@ import {
   PRISM_PRESETS,
 } from '../utils/surveyMath';
 import {
+  AvailableJaVoice,
+  getAvailableJaVoices,
   getBeepVolumePct,
+  getVoiceName,
+  getVoicePitch,
+  getVoiceRate,
   getVoiceVolumePct,
   isVibrationEnabled,
   playErrorBeep,
@@ -204,8 +209,12 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     initialSection?.section ?? 'sound'
   );
 
-  // Local draft for 音・音声設定 so 取消 / 登録 matches Page 7 exact UX
+  // Live-synced sound state with baseline snapshot for revert
   const [soundDraft, setSoundDraft] = useState<SoundSettings>(settings.sound);
+  const soundBaselineRef = useRef<SoundSettings>(settings.sound);
+  const [availableJaVoices, setAvailableJaVoices] = useState<AvailableJaVoice[]>(() =>
+    getAvailableJaVoices()
+  );
   const [soundSavedMsg, setSoundSavedMsg] = useState<string | null>(null);
   const [soundPreviewNotice, setSoundPreviewNotice] = useState<string | null>(null);
   const [playingPreviewId, setPlayingPreviewId] = useState<string | null>(null);
@@ -311,13 +320,27 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     setSpeechErrorListener((msg) => {
       flashSoundNotice(msg);
     });
+    const refreshVoices = () => {
+      setAvailableJaVoices(getAvailableJaVoices());
+    };
+    refreshVoices();
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
+    }
     return () => {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.removeEventListener?.('voiceschanged', refreshVoices);
+      }
       setSpeechErrorListener(null);
       sequenceStopRef.current = true;
       clearPreviewTimers();
       stopAllSpeech();
     };
   }, []);
+
+  useEffect(() => {
+    setSoundDraft(settings.sound);
+  }, [settings.sound]);
 
   useEffect(() => {
     setTempInput((settings.tempC ?? telemetry.tempC).toFixed(1));
@@ -481,7 +504,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       return;
     }
     setPlayingPreviewId(`row_${category}`);
-    speakJa(samplePhrase, draft.voiceGender, voiceVol);
+    speakJa(samplePhrase, draft, voiceVol);
     const t = window.setTimeout(
       () => setPlayingPreviewId((curr) => (curr === `row_${category}` ? null : curr)),
       1800
@@ -496,8 +519,8 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       return;
     }
     setPlayingPreviewId(itemId);
-    speakJa(phrase, draft.voiceGender, voiceVol);
-    const estMs = Math.max(1200, phrase.length * 145);
+    speakJa(phrase, draft, voiceVol);
+    const estMs = Math.max(1200, Math.round((phrase.length * 145) / getVoiceRate(draft)));
     const t = window.setTimeout(
       () => setPlayingPreviewId((curr) => (curr === itemId ? null : curr)),
       estMs
@@ -522,10 +545,10 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
       })),
       ...VOICE_GUIDE_PREVIEW_LIST.map((v) => ({
         id: v.id,
-        durationMs: Math.max(1750, v.phrase.length * 165 + 450),
+        durationMs: Math.max(1750, Math.round((v.phrase.length * 165) / getVoiceRate(soundDraft)) + 450),
         run: () => {
           setPlayingPreviewId(v.id);
-          speakJa(v.phrase, soundDraft.voiceGender, getVoiceVolumePct(soundDraft));
+          speakJa(v.phrase, soundDraft);
         },
       })),
     ];
@@ -545,31 +568,41 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
     runStep(0);
   };
 
-  const handleSaveSound = () => {
+  const applySoundUpdate = (nextSound: SoundSettings) => {
+    setSoundDraft(nextSound);
     onUpdateSettings({
-      sound: soundDraft,
-      beepOnMeasure: soundDraft.measureSuccess !== 'none',
-      voiceGuidance: soundDraft.stakeDistanceGuide === 'voice',
+      sound: nextSound,
+      beepOnMeasure: nextSound.measureSuccess !== 'none',
+      voiceGuidance: nextSound.stakeDistanceGuide === 'voice',
     });
+  };
+
+  const handleSaveSound = () => {
+    applySoundUpdate(soundDraft);
+    soundBaselineRef.current = soundDraft;
     playSuccessBeep(soundDraft);
-    setSoundSavedMsg('音声・効果音設定を登録しました');
+    setSoundSavedMsg('音声・効果音設定を保存・反映しました');
     window.setTimeout(() => setSoundSavedMsg(null), 2200);
   };
 
-  const isSoundDirty =
-    soundDraft.uiTap !== settings.sound.uiTap ||
-    (soundDraft.measuringTone ?? 'beep') !== (settings.sound.measuringTone ?? 'beep') ||
-    soundDraft.measureSuccess !== settings.sound.measureSuccess ||
-    soundDraft.errorAlert !== settings.sound.errorAlert ||
-    soundDraft.originComplete !== settings.sound.originComplete ||
-    soundDraft.voiceGender !== settings.sound.voiceGender ||
-    soundDraft.stakeDistanceGuide !== settings.sound.stakeDistanceGuide ||
-    soundDraft.observeRecordGuide !== settings.sound.observeRecordGuide ||
-    soundDraft.originTieGuide !== settings.sound.originTieGuide ||
-    (soundDraft.connectionGuide ?? 'voice') !== (settings.sound.connectionGuide ?? 'voice') ||
-    getBeepVolumePct(soundDraft) !== getBeepVolumePct(settings.sound) ||
-    getVoiceVolumePct(soundDraft) !== getVoiceVolumePct(settings.sound) ||
-    isVibrationEnabled(soundDraft) !== isVibrationEnabled(settings.sound);
+  const baselineSound = soundBaselineRef.current;
+  const isSoundChangedFromBaseline =
+    soundDraft.uiTap !== baselineSound.uiTap ||
+    (soundDraft.measuringTone ?? 'beep') !== (baselineSound.measuringTone ?? 'beep') ||
+    soundDraft.measureSuccess !== baselineSound.measureSuccess ||
+    soundDraft.errorAlert !== baselineSound.errorAlert ||
+    soundDraft.originComplete !== baselineSound.originComplete ||
+    soundDraft.voiceGender !== baselineSound.voiceGender ||
+    soundDraft.stakeDistanceGuide !== baselineSound.stakeDistanceGuide ||
+    soundDraft.observeRecordGuide !== baselineSound.observeRecordGuide ||
+    soundDraft.originTieGuide !== baselineSound.originTieGuide ||
+    (soundDraft.connectionGuide ?? 'voice') !== (baselineSound.connectionGuide ?? 'voice') ||
+    getBeepVolumePct(soundDraft) !== getBeepVolumePct(baselineSound) ||
+    getVoiceVolumePct(soundDraft) !== getVoiceVolumePct(baselineSound) ||
+    getVoiceRate(soundDraft) !== getVoiceRate(baselineSound) ||
+    getVoicePitch(soundDraft) !== getVoicePitch(baselineSound) ||
+    getVoiceName(soundDraft) !== getVoiceName(baselineSound) ||
+    isVibrationEnabled(soundDraft) !== isVibrationEnabled(baselineSound);
 
   const renderVoiceRow = (
     label: string,
@@ -798,17 +831,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   <Volume2 className="w-4 h-4 text-[#B45309]" />
                   <span>音・音声設定</span>
                 </div>
-                {isSoundDirty && (
-                  <span className="px-2 py-0.5 rounded bg-amber-100 border border-amber-300 text-[10.5px] font-bold text-[#92400E]">
-                    未保存の変更あり（「登録」で反映）
-                  </span>
-                )}
+                <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10.5px] font-bold text-emerald-700">
+                  変更は即時反映されます
+                </span>
               </div>
 
-              {/* 音量設定 */}
+              {/* 音量・音声調整設定 */}
               <div className="rounded-lg bg-[#FEFCE8] border border-amber-200 p-3 space-y-3 text-xs">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-extrabold text-[#92400E]">音量設定</span>
+                  <span className="font-extrabold text-[#92400E]">音量・音声ガイド調整</span>
                   <span className="text-[10.5px] text-slate-600">
                     ※端末のメディア音量もあわせて調整できます
                   </span>
@@ -835,7 +866,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setSoundDraft({...soundDraft, beepVolume: 0})}
+                      onClick={() => applySoundUpdate({...soundDraft, beepVolume: 0})}
                       title="消音 (0%)"
                       className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
                         getBeepVolumePct(soundDraft) === 0
@@ -852,8 +883,9 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       step={5}
                       value={getBeepVolumePct(soundDraft)}
                       onChange={(e) =>
-                        setSoundDraft({...soundDraft, beepVolume: Number(e.target.value)})
+                        applySoundUpdate({...soundDraft, beepVolume: Number(e.target.value)})
                       }
+                      onPointerUp={() => playEffectPreview('uiTap', soundDraft, true)}
                       className="flex-1 h-2 accent-[#CA8A04] cursor-pointer"
                     />
                     <div className="flex items-center gap-1 shrink-0">
@@ -863,7 +895,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           type="button"
                           onClick={() => {
                             const next = {...soundDraft, beepVolume: v};
-                            setSoundDraft(next);
+                            applySoundUpdate(next);
                             playEffectPreview('uiTap', next, true);
                           }}
                           className={`h-7 px-1.5 rounded border text-[10px] font-mono font-bold ${
@@ -908,7 +940,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       type="button"
                       onClick={() => {
                         stopAllSpeech();
-                        setSoundDraft({...soundDraft, voiceVolume: 0});
+                        applySoundUpdate({...soundDraft, voiceVolume: 0});
                       }}
                       title="消音 (0%)"
                       className={`w-8 h-8 rounded-lg border flex items-center justify-center shrink-0 ${
@@ -926,7 +958,13 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       step={5}
                       value={getVoiceVolumePct(soundDraft)}
                       onChange={(e) =>
-                        setSoundDraft({...soundDraft, voiceVolume: Number(e.target.value)})
+                        applySoundUpdate({...soundDraft, voiceVolume: Number(e.target.value)})
+                      }
+                      onPointerUp={() =>
+                        playVoicePhrasePreview('vol_slider_voice', '音声テストです', soundDraft)
+                      }
+                      onKeyUp={() =>
+                        playVoicePhrasePreview('vol_slider_voice', '音声テストです', soundDraft)
                       }
                       className="flex-1 h-2 accent-[#CA8A04] cursor-pointer"
                     />
@@ -937,7 +975,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           type="button"
                           onClick={() => {
                             const next = {...soundDraft, voiceVolume: v};
-                            setSoundDraft(next);
+                            applySoundUpdate(next);
                             playVoicePhrasePreview('vol_preset_voice', 'テストです', next);
                           }}
                           className={`h-7 px-1.5 rounded border text-[10px] font-mono font-bold ${
@@ -947,6 +985,145 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           }`}
                         >
                           {v}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 音声ガイド 話す速さ (速度) */}
+                <div className="space-y-1.5 pt-2 border-t border-amber-200/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">音声ガイド 話す速さ</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-extrabold text-sm text-[#92400E] min-w-[48px] text-right">
+                        ×{getVoiceRate(soundDraft).toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playVoicePhrasePreview(
+                            'rate_test_voice',
+                            '話す速さをテストしています。許容範囲内です。',
+                            soundDraft
+                          )
+                        }
+                        className="min-h-[32px] px-2.5 rounded-lg border border-[#CA8A04] bg-white hover:bg-amber-50 text-[#92400E] font-bold text-[11px] flex items-center gap-1"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>テスト</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={1.6}
+                      step={0.05}
+                      value={getVoiceRate(soundDraft)}
+                      onChange={(e) =>
+                        applySoundUpdate({...soundDraft, voiceRate: Number(e.target.value)})
+                      }
+                      onPointerUp={() =>
+                        playVoicePhrasePreview('rate_slider_voice', '記録しました', soundDraft)
+                      }
+                      onKeyUp={() =>
+                        playVoicePhrasePreview('rate_slider_voice', '記録しました', soundDraft)
+                      }
+                      className="flex-1 h-2 accent-[#CA8A04] cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1 shrink-0">
+                      {[
+                        {val: 0.8, label: '遅'},
+                        {val: 1.05, label: '標準'},
+                        {val: 1.25, label: '速'},
+                        {val: 1.45, label: '早'},
+                      ].map((p) => (
+                        <button
+                          key={p.val}
+                          type="button"
+                          onClick={() => {
+                            const next = {...soundDraft, voiceRate: p.val};
+                            applySoundUpdate(next);
+                            playVoicePhrasePreview('rate_preset_voice', 'P101、記録しました', next);
+                          }}
+                          className={`h-7 px-2 rounded border text-[10px] font-bold ${
+                            Math.abs(getVoiceRate(soundDraft) - p.val) < 0.03
+                              ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                              : 'bg-white border-slate-300 text-slate-700'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 音声ガイド 声の高さ (ピッチ) */}
+                <div className="space-y-1.5 pt-2 border-t border-amber-200/80">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">音声ガイド 声の高さ</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-extrabold text-sm text-[#92400E] min-w-[48px] text-right">
+                        ×{getVoicePitch(soundDraft).toFixed(2)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          playVoicePhrasePreview(
+                            'pitch_test_voice',
+                            '声の高さをテストしています',
+                            soundDraft
+                          )
+                        }
+                        className="min-h-[32px] px-2.5 rounded-lg border border-[#CA8A04] bg-white hover:bg-amber-50 text-[#92400E] font-bold text-[11px] flex items-center gap-1"
+                      >
+                        <Play className="w-3 h-3 fill-current" />
+                        <span>テスト</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="range"
+                      min={0.7}
+                      max={1.4}
+                      step={0.05}
+                      value={getVoicePitch(soundDraft)}
+                      onChange={(e) =>
+                        applySoundUpdate({...soundDraft, voicePitch: Number(e.target.value)})
+                      }
+                      onPointerUp={() =>
+                        playVoicePhrasePreview('pitch_slider_voice', '記録しました', soundDraft)
+                      }
+                      onKeyUp={() =>
+                        playVoicePhrasePreview('pitch_slider_voice', '記録しました', soundDraft)
+                      }
+                      className="flex-1 h-2 accent-[#CA8A04] cursor-pointer"
+                    />
+                    <div className="flex items-center gap-1 shrink-0">
+                      {[
+                        {val: 0.85, label: '低め'},
+                        {val: 1.0, label: '標準'},
+                        {val: 1.2, label: '高め'},
+                      ].map((p) => (
+                        <button
+                          key={p.val}
+                          type="button"
+                          onClick={() => {
+                            const next = {...soundDraft, voicePitch: p.val};
+                            applySoundUpdate(next);
+                            playVoicePhrasePreview('pitch_preset_voice', '記録しました', next);
+                          }}
+                          className={`h-7 px-2 rounded border text-[10px] font-bold ${
+                            Math.abs(getVoicePitch(soundDraft) - p.val) < 0.03
+                              ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                              : 'bg-white border-slate-300 text-slate-700'
+                          }`}
+                        >
+                          {p.label}
                         </button>
                       ))}
                     </div>
@@ -967,7 +1144,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                         type="button"
                         onClick={() => {
                           const next = {...soundDraft, vibrationEnabled: true};
-                          setSoundDraft(next);
+                          applySoundUpdate(next);
                           vibrateDevice([45, 35, 75], next, true);
                         }}
                         className={`min-h-[34px] px-3 rounded-lg border font-bold text-xs transition-colors ${
@@ -980,7 +1157,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => setSoundDraft({...soundDraft, vibrationEnabled: false})}
+                        onClick={() => applySoundUpdate({...soundDraft, vibrationEnabled: false})}
                         className={`min-h-[34px] px-3 rounded-lg border font-bold text-xs transition-colors ${
                           !isVibrationEnabled(soundDraft)
                             ? 'bg-slate-800 border-slate-900 text-white'
@@ -1037,7 +1214,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                         <input
                           type="radio"
                           checked={curVal === 'none'}
-                          onChange={() => setSoundDraft({...soundDraft, [row.key]: 'none'})}
+                          onChange={() => applySoundUpdate({...soundDraft, [row.key]: 'none'})}
                           className="w-4 h-4 accent-[#CA8A04]"
                         />
                         <span>音なし</span>
@@ -1048,7 +1225,7 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                           checked={curVal === 'beep'}
                           onChange={() => {
                             const nextDraft = {...soundDraft, [row.key]: 'beep' as const};
-                            setSoundDraft(nextDraft);
+                            applySoundUpdate(nextDraft);
                             playEffectPreview(row.key, nextDraft, true);
                           }}
                           className="w-4 h-4 accent-[#CA8A04]"
@@ -1072,68 +1249,92 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 );
               })}
 
-              {/* 声の選択 */}
-              <div className="py-2.5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <span className="font-bold text-slate-800">声の選択</span>
-                <div className="flex flex-wrap items-center gap-3">
-                  {(
-                    [
-                      {id: 'female', label: '女性声'},
-                      {id: 'male', label: '男性声'},
-                    ] as const
-                  ).map((g) => (
-                    <label key={g.id} className="min-h-[36px] flex items-center gap-1.5 cursor-pointer px-1">
-                      <input
-                        type="radio"
-                        checked={soundDraft.voiceGender === g.id}
-                        onChange={() => {
-                          const nextDraft = {...soundDraft, voiceGender: g.id as VoiceGender};
-                          setSoundDraft(nextDraft);
-                          playVoicePhrasePreview('voice_gender_test', '記録しました', nextDraft);
-                        }}
-                        className="w-4 h-4 accent-[#CA8A04]"
-                      />
-                      <span>{g.label}</span>
-                    </label>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() =>
-                      playVoicePhrasePreview('voice_gender_test', '記録しました', soundDraft)
-                    }
-                    className="min-h-[36px] px-3 rounded-lg border border-[#CA8A04] bg-amber-50 hover:bg-amber-100 text-[#92400E] font-bold flex items-center gap-1"
+              {/* 声の選択 & 端末音声エンジン */}
+              <div className="py-2.5 border-b border-slate-200 space-y-2 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800">声の選択</span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {(
+                      [
+                        {id: 'female', label: '女性声'},
+                        {id: 'male', label: '男性声'},
+                      ] as const
+                    ).map((g) => (
+                      <label key={g.id} className="min-h-[36px] flex items-center gap-1.5 cursor-pointer px-1">
+                        <input
+                          type="radio"
+                          checked={soundDraft.voiceGender === g.id}
+                          onChange={() => {
+                            const nextDraft = {...soundDraft, voiceGender: g.id as VoiceGender};
+                            applySoundUpdate(nextDraft);
+                            playVoicePhrasePreview('voice_gender_test', '記録しました', nextDraft);
+                          }}
+                          className="w-4 h-4 accent-[#CA8A04]"
+                        />
+                        <span>{g.label}</span>
+                      </label>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        playVoicePhrasePreview('voice_gender_test', '記録しました', soundDraft)
+                      }
+                      className="min-h-[36px] px-3 rounded-lg border border-[#CA8A04] bg-amber-50 hover:bg-amber-100 text-[#92400E] font-bold flex items-center gap-1"
+                    >
+                      <Play className="w-3 h-3 fill-current" />
+                      <span>音声テスト</span>
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1">
+                  <span className="font-bold text-slate-600 text-[11px]">
+                    端末の日本語音声 ({availableJaVoices.length}種検出)
+                  </span>
+                  <select
+                    aria-label="日本語音声エンジン"
+                    value={getVoiceName(soundDraft)}
+                    onChange={(e) => {
+                      const nextDraft = {...soundDraft, voiceName: e.target.value};
+                      applySoundUpdate(nextDraft);
+                      playVoicePhrasePreview('voice_engine_test', '音声を切り替えました', nextDraft);
+                    }}
+                    className="h-9 px-2.5 rounded-lg border border-slate-300 bg-white text-slate-800 font-bold text-xs max-w-full sm:max-w-[280px]"
                   >
-                    <Play className="w-3 h-3 fill-current" />
-                    <span>音声テスト</span>
-                  </button>
+                    <option value="auto">自動（声の選択におまかせ）</option>
+                    {availableJaVoices.map((v) => (
+                      <option key={v.name} value={v.name}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
               {renderVoiceRow(
                 '測設距離案内',
                 soundDraft.stakeDistanceGuide,
-                (v) => setSoundDraft({...soundDraft, stakeDistanceGuide: v}),
+                (v) => applySoundUpdate({...soundDraft, stakeDistanceGuide: v}),
                 'stakeDistanceGuide',
                 '許容範囲内です。打設位置です。'
               )}
               {renderVoiceRow(
                 '観測・記録',
                 soundDraft.observeRecordGuide,
-                (v) => setSoundDraft({...soundDraft, observeRecordGuide: v}),
+                (v) => applySoundUpdate({...soundDraft, observeRecordGuide: v}),
                 'observeRecordGuide',
                 'P101、記録しました'
               )}
               {renderVoiceRow(
                 '原点移動・対辺測定',
                 soundDraft.originTieGuide,
-                (v) => setSoundDraft({...soundDraft, originTieGuide: v}),
+                (v) => applySoundUpdate({...soundDraft, originTieGuide: v}),
                 'originTieGuide',
                 '水平角をゼロにセットしました'
               )}
               {renderVoiceRow(
                 '接続・追尾・機器状態',
                 soundDraft.connectionGuide ?? 'voice',
-                (v) => setSoundDraft({...soundDraft, connectionGuide: v}),
+                (v) => applySoundUpdate({...soundDraft, connectionGuide: v}),
                 'connectionGuide',
                 'トリンブルS5の応答を確認しました'
               )}
@@ -1144,23 +1345,55 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2 pt-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={!isSoundChangedFromBaseline}
+                  onClick={() => {
+                    stopSequentialPreview();
+                    applySoundUpdate(soundBaselineRef.current);
+                    setSoundSavedMsg('変更前の設定に戻しました');
+                    window.setTimeout(() => setSoundSavedMsg(null), 1800);
+                  }}
+                  className="min-h-[44px] rounded-lg border border-slate-300 bg-[#E5E7EB] font-bold text-xs sm:text-sm disabled:opacity-50"
+                >
+                  変更前に戻す
+                </button>
                 <button
                   type="button"
                   onClick={() => {
                     stopSequentialPreview();
-                    setSoundDraft(settings.sound);
+                    const resetVal: SoundSettings = {
+                      uiTap: 'beep',
+                      measuringTone: 'beep',
+                      measureSuccess: 'beep',
+                      errorAlert: 'beep',
+                      originComplete: 'beep',
+                      voiceGender: 'female',
+                      stakeDistanceGuide: 'voice',
+                      observeRecordGuide: 'voice',
+                      originTieGuide: 'voice',
+                      connectionGuide: 'voice',
+                      beepVolume: 80,
+                      voiceVolume: 100,
+                      voiceRate: 1.05,
+                      voicePitch: 1.0,
+                      voiceName: 'auto',
+                      vibrationEnabled: true,
+                    };
+                    applySoundUpdate(resetVal);
+                    playVoicePhrasePreview('voice_reset_test', '標準設定に戻しました', resetVal);
                   }}
-                  className="min-h-[46px] rounded-lg border border-slate-300 bg-[#E5E7EB] font-bold text-sm"
+                  className="min-h-[44px] rounded-lg border border-slate-300 bg-white hover:bg-slate-50 font-bold text-xs sm:text-sm text-slate-700"
                 >
-                  取消
+                  標準に戻す
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveSound}
-                  className="min-h-[46px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold text-sm"
+                  className="col-span-2 sm:col-span-1 min-h-[44px] rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold text-sm"
                 >
-                  登録
+                  設定確定
                 </button>
               </div>
 

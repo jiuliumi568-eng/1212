@@ -119,7 +119,7 @@ export const TargetBadgeButton: React.FC<TargetBadgeButtonProps> = ({
       title={`${selectedPrism.name} (タップしてターゲット種別・プリズム定数を変更)`}
       className={`min-h-[32px] ${
         compact ? 'px-1.5 py-0.5 text-[10.5px]' : 'px-2 py-0.5 text-[11px]'
-      } rounded-lg border font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors active:scale-[0.98] ${toneClass}`}
+      } rounded-lg border font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${toneClass}`}
     >
       <IconComp className="w-3.5 h-3.5 shrink-0" />
       {showFullName ? (
@@ -231,11 +231,11 @@ export const TargetPrismModal: React.FC<TargetPrismModalProps> = ({
                       setHtInput(p.defaultHt.toFixed(3));
                       setLocalHtUnset(false);
                     }}
-                    className={`min-h-[44px] px-2.5 py-1.5 rounded-lg text-left font-bold border flex items-center gap-1.5 ${
+                    className={`min-h-[44px] px-2.5 py-1.5 rounded-lg text-left font-bold border-2 flex items-center gap-1.5 ${
                       isActive
                         ? p.kind === 'nonprism'
                           ? 'bg-red-600 border-red-700 text-white'
-                          : 'bg-[#FDE047] border-2 border-[#B45309] text-slate-950'
+                          : 'bg-[#FDE047] border-[#B45309] text-slate-950'
                         : 'bg-white hover:bg-amber-50 border-slate-300 text-slate-900'
                     }`}
                   >
@@ -1254,9 +1254,9 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
           <div className="relative">
             <HwIconAutoLock className={`w-6 h-6 ${isAutoLock ? '' : 'opacity-65'}`} />
             <span
-              className={`absolute -right-1.5 -bottom-0.5 w-3.5 h-3.5 rounded text-[9px] font-black flex items-center justify-center border border-white transition-transform ${
+              className={`absolute -right-1.5 -bottom-0.5 w-3.5 h-3.5 rounded text-[9px] font-black flex items-center justify-center border border-white ${
                 isLocked ? 'bg-emerald-600 text-white' : 'bg-red-600 text-white'
-              } ${justCaughtPrism ? 'scale-125' : ''}`}
+              }`}
             >
               {isLocked ? '○' : '×'}
             </span>
@@ -1735,10 +1735,10 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                   <button
                     type="button"
                     onClick={toggleInvertVa}
-                    className={`border font-bold flex items-center whitespace-nowrap shrink-0 ${
+                    className={`border font-bold flex items-center justify-center whitespace-nowrap shrink-0 ${
                       isTabletRemote
-                        ? 'h-9 px-3 rounded-lg text-xs gap-1.5'
-                        : 'h-6 px-1.5 rounded text-[9.5px] gap-0.5'
+                        ? 'h-9 min-w-[86px] px-3 rounded-lg text-xs gap-1.5'
+                        : 'h-6 min-w-[62px] px-1.5 rounded text-[9.5px] gap-0.5'
                     } ${
                       invertVa
                         ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
@@ -1753,7 +1753,7 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
             </div>
 
             {connectionMode === 'android_ftconnect' && !compassOpen && (
-              <div className="w-full flex flex-col gap-1 shrink-0">
+              <div className="relative w-full flex flex-col gap-1 shrink-0">
                 <div className={`flex items-center ${isTabletRemote ? 'gap-2' : 'gap-1'}`}>
                   {onAutoCalibrateJoystick && (
                     <button
@@ -1801,7 +1801,7 @@ export const FieldPocketHardwareBar: React.FC<FieldPocketHardwareBarProps> = ({
                 </div>
                 {ftCalibMsg && (
                   <div
-                    className={`w-full rounded bg-sky-50 border border-sky-200 font-bold text-sky-900 text-center truncate ${
+                    className={`absolute left-0 right-0 top-full mt-1 z-20 rounded bg-sky-50 border border-sky-300 font-bold text-sky-900 text-center truncate shadow-md pointer-events-none ${
                       isTabletRemote ? 'px-3 py-1 text-xs' : 'px-1.5 py-0.5 text-[9.5px]'
                     }`}
                   >

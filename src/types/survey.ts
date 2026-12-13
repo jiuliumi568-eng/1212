@@ -60,6 +60,9 @@ export interface SoundSettings {
   connectionGuide?: VoiceSoundMode;
   beepVolume?: number;
   voiceVolume?: number;
+  voiceRate?: number;
+  voicePitch?: number;
+  voiceName?: string;
   vibrationEnabled?: boolean;
 }
 
@@ -575,6 +578,7 @@ export interface SurveyJob {
   rounds?: RoundObservationRecord[];
   crossSections?: CrossSectionRecord[];
   alignmentRoute?: AlignmentRoute | null;
+  hiddenPointIds?: string[];
 }
 
 export interface CommLogEntry {

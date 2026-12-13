@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   FileCode2,
   FileSpreadsheet,
   FileText,
@@ -61,6 +62,7 @@ import {
   RetroactiveStationEditParams,
 } from '../utils/stationGroups';
 import {StationRetroactiveEditModal} from './StationRetroactiveEditModal';
+import {matchPointPrefixStrict} from '../utils/pointVisibility';
 
 interface PointsManagerPanelProps {
   job: SurveyJob;
@@ -115,6 +117,9 @@ interface PointsManagerPanelProps {
   onDeleteMemo?: (id: string) => void;
   onDeletePhoto?: (photoId: string) => void;
   onEditStationGroup?: (params: RetroactiveStationEditParams) => void;
+  hiddenPointIds?: string[];
+  onUpdateHiddenPointIds?: (ids: string[]) => void;
+  onOpenPointVisibility?: () => void;
 }
 
 const DEFAULT_IMPORT_SETTINGS: ImportSettings = {
@@ -166,6 +171,9 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
   onDeleteMemo,
   onDeletePhoto,
   onEditStationGroup,
+  hiddenPointIds = [],
+  onUpdateHiddenPointIds,
+  onOpenPointVisibility,
 }) => {
   const activeZone = zone ?? job.zone ?? 2;
   const [mainMode, setMainMode] = useState<MainMode>('manage');
@@ -174,6 +182,8 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
 
   // Coordinates filtering, sorting, selection
   const [filterType, setFilterType] = useState<'all' | PointType>('all');
+  const [visibilityFilter, setVisibilityFilter] = useState<'visible' | 'hidden' | 'all'>('visible');
+  const [prefixFilter, setPrefixFilter] = useState<string>('');
   const [stationFilterKey, setStationFilterKey] = useState<string>('all');
   const [obsGroupByStation, setObsGroupByStation] = useState<boolean>(true);
   const [searchText, setSearchText] = useState('');
@@ -229,7 +239,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
   // File Export state (FIELD-POCKET p.242+ ファイル出力)
   const [simaDatum, setSimaDatum] = useState<'省略' | '測地成果2011' | '測地成果2024'>('測地成果2011');
   const [simaIncludeLines, setSimaIncludeLines] = useState(true);
-  const [exportSelectedOnly, setExportSelectedOnly] = useState(false);
+  const [exportScope, setExportScope] = useState<'all' | 'visible' | 'selected'>('all');
   const [apaIncludeCoords, setApaIncludeCoords] = useState(true);
   const [apaIncludeObs, setApaIncludeObs] = useState(true);
   const [csvExportOrder, setCsvExportOrder] = useState<'XY' | 'YX'>('XY');
@@ -289,6 +299,37 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
 
   const pointById = useMemo(() => new Map(job.points.map((p) => [p.id, p])), [job.points]);
 
+  const hiddenIdSet = useMemo(() => new Set(hiddenPointIds), [hiddenPointIds]);
+  const visiblePointList = useMemo(
+    () => job.points.filter((p) => !hiddenIdSet.has(p.id)),
+    [job.points, hiddenIdSet]
+  );
+  const hiddenCount = job.points.length - visiblePointList.length;
+
+  const togglePointVisibility = (pointId: string) => {
+    if (!onUpdateHiddenPointIds) return;
+    const next = new Set(hiddenIdSet);
+    if (next.has(pointId)) {
+      next.delete(pointId);
+    } else {
+      next.add(pointId);
+    }
+    onUpdateHiddenPointIds(Array.from(next));
+  };
+
+  const setBatchVisibility = (ids: string[], visible: boolean) => {
+    if (!onUpdateHiddenPointIds || ids.length === 0) return;
+    const next = new Set(hiddenIdSet);
+    for (const id of ids) {
+      if (visible) next.delete(id);
+      else next.add(id);
+    }
+    onUpdateHiddenPointIds(Array.from(next));
+    showNotice(
+      `${ids.length}点を図面・一覧で「${visible ? '表示' : '非表示'}」に変更しました`
+    );
+  };
+
   const validSelectedIds = useMemo(
     () => selectedIds.filter((id) => pointById.has(id)),
     [selectedIds, pointById]
@@ -319,8 +360,11 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
 
   const filteredPoints = useMemo(() => {
     const base = job.points.filter((pt) => {
+      if (visibilityFilter === 'visible' && hiddenIdSet.has(pt.id)) return false;
+      if (visibilityFilter === 'hidden' && !hiddenIdSet.has(pt.id)) return false;
       if (filterType !== 'all' && pt.type !== filterType) return false;
       if (activeStationPointIds && !activeStationPointIds.has(pt.id)) return false;
+      if (prefixFilter.trim() && !matchPointPrefixStrict(pt.name, prefixFilter)) return false;
       if (searchText.trim()) {
         const q = searchText.toLowerCase();
         return (
@@ -342,7 +386,16 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
       copy.sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name, 'ja'));
     }
     return copy;
-  }, [job.points, filterType, activeStationPointIds, searchText, sortMode]);
+  }, [
+    job.points,
+    visibilityFilter,
+    hiddenIdSet,
+    filterType,
+    activeStationPointIds,
+    prefixFilter,
+    searchText,
+    sortMode,
+  ]);
 
   const toggleSelectId = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -588,6 +641,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
         rounds: Array.isArray(parsed.rounds) ? parsed.rounds : [],
         crossSections: Array.isArray(parsed.crossSections) ? parsed.crossSections : [],
         alignmentRoute: parsed.alignmentRoute ?? null,
+        hiddenPointIds: Array.isArray(parsed.hiddenPointIds) ? parsed.hiddenPointIds : [],
       };
       onRestoreJobBackup(normalizedJob);
       showNotice(`現場「${normalizedJob.name}」を復元しました (${normalizedJob.points.length}点)`, 'ok', true);
@@ -733,45 +787,56 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
         </button>
       </div>
 
-      {/* Notice Banner */}
-      {notice && (
-        <div
-          className={`mx-2.5 mt-2 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs font-bold shrink-0 ${
-            notice.kind === 'warn'
-              ? 'bg-amber-50 border-amber-300 text-amber-900'
-              : 'bg-emerald-50 border-emerald-300 text-emerald-800'
-          }`}
-        >
-          <div className="flex items-center gap-1.5 min-w-0">
-            {notice.kind === 'warn' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-            )}
-            <span className="break-words">{notice.text}</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            {notice.showMapLink && onOpenMap && (
+      {/* Content Body + Floating Notice Overlay */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {notice && (
+          <div
+            className={`absolute top-2 left-2.5 right-2.5 z-30 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs font-bold shadow-lg ${
+              notice.kind === 'warn'
+                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              {notice.kind === 'warn' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+              )}
+              <span className="break-words">{notice.text}</span>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0 flex-wrap">
+              {notice.showMapLink && onOpenPointVisibility && (
+                <button
+                  type="button"
+                  onClick={onOpenPointVisibility}
+                  className="min-h-[30px] px-2.5 rounded bg-white border border-[#CA8A04] text-[#92400E] text-[11px] font-extrabold flex items-center gap-1"
+                >
+                  <Eye className="w-3 h-3" />
+                  <span>表示点を選択</span>
+                </button>
+              )}
+              {notice.showMapLink && onOpenMap && (
+                <button
+                  type="button"
+                  onClick={onOpenMap}
+                  className="min-h-[30px] px-2.5 rounded bg-[#FACC15] border border-[#CA8A04] text-slate-950 text-[11px] font-extrabold flex items-center gap-1"
+                >
+                  <MapIcon className="w-3 h-3" />
+                  <span>図面へ</span>
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onOpenMap}
-                className="min-h-[30px] px-2.5 rounded bg-[#FACC15] border border-[#CA8A04] text-slate-950 text-[11px] font-extrabold flex items-center gap-1"
+                onClick={() => setNotice(null)}
+                aria-label="通知を閉じる"
+                className="p-0.5 text-slate-500 hover:text-slate-900"
               >
-                <MapIcon className="w-3 h-3" />
-                <span>図面へ</span>
+                <X className="w-3.5 h-3.5" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setNotice(null)}
-              aria-label="通知を閉じる"
-              className="p-0.5 text-slate-500 hover:text-slate-900"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            </div>
           </div>
-        </div>
-      )}
+        )}
 
       {/* ==================== MODE 1: データ管理 ==================== */}
       {mainMode === 'manage' && (
@@ -780,7 +845,13 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
           <div className="bg-slate-100 border-b border-slate-200 px-2 py-1.5 flex items-center gap-1.5 overflow-x-auto shrink-0 mt-1">
             {(
               [
-                {id: 'points', label: `座標 (${job.points.length})`},
+                {
+                  id: 'points',
+                  label:
+                    hiddenCount > 0
+                      ? `座標 (${visiblePointList.length}/${job.points.length})`
+                      : `座標 (${job.points.length})`,
+                },
                 {id: 'lines', label: `路線・画地 (${job.lines.length})`},
                 {id: 'obs', label: `観測野帳 (${job.observations.length + rounds.length})`},
                 {id: 'cross', label: `縦横断 (${crossSections.length})`},
@@ -795,7 +866,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                 onClick={() => setCategory(t.id)}
                 className={`min-h-[34px] px-2.5 rounded-md text-[11.5px] font-bold whitespace-nowrap border ${
                   category === t.id
-                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
+                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
                     : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
                 }`}
               >
@@ -841,6 +912,20 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                     <Plus className="w-4 h-4" />
                     <span>座標登録</span>
                   </button>
+                  {onOpenPointVisibility && (
+                    <button
+                      type="button"
+                      onClick={onOpenPointVisibility}
+                      className={`min-h-[36px] px-2.5 rounded-lg border font-extrabold flex items-center gap-1 whitespace-nowrap ${
+                        hiddenCount > 0
+                          ? 'bg-amber-100 hover:bg-amber-200 border-[#CA8A04] text-[#92400E]'
+                          : 'bg-white hover:bg-slate-50 border-slate-300 text-slate-800'
+                      }`}
+                    >
+                      {hiddenCount > 0 ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5 text-[#B45309]" />}
+                      <span>表示点選択 (接頭辞)</span>
+                    </button>
+                  )}
                   {onOpenMap && (
                     <button
                       type="button"
@@ -849,6 +934,65 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                     >
                       <MapIcon className="w-3.5 h-3.5 text-[#B45309]" />
                       <span>図面から取得</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Visibility & Strict Prefix Filter Strip */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-lg border border-slate-300">
+                    {(
+                      [
+                        {id: 'visible', label: `表示中 (${visiblePointList.length})`},
+                        {id: 'hidden', label: `非表示 (${hiddenCount})`},
+                        {id: 'all', label: `すべて (${job.points.length})`},
+                      ] as const
+                    ).map((vf) => (
+                      <button
+                        key={vf.id}
+                        type="button"
+                        onClick={() => setVisibilityFilter(vf.id)}
+                        className={`min-h-[28px] px-2 rounded-md border text-[10.5px] font-bold whitespace-nowrap ${
+                          visibilityFilter === vf.id
+                            ? 'bg-white text-slate-950 shadow-2xs border-slate-300'
+                            : 'border-transparent text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {vf.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1 flex-1 min-w-[170px] max-w-[280px]">
+                    <span className="text-[10.5px] font-extrabold text-slate-600 shrink-0">接頭辞:</span>
+                    <input
+                      type="text"
+                      value={prefixFilter}
+                      onChange={(e) => setPrefixFilter(e.target.value)}
+                      placeholder="例: G / GT (G≠GT)"
+                      className="flex-1 min-w-0 h-8 px-2 rounded-lg border border-slate-300 bg-white font-mono text-[11px] font-bold text-slate-900 placeholder:text-slate-400"
+                    />
+                    {prefixFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setPrefixFilter('')}
+                        aria-label="接頭辞絞込を解除"
+                        className="h-8 px-1.5 rounded-lg border border-slate-300 bg-white text-slate-500 hover:text-slate-900"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                  {hiddenCount > 0 && onUpdateHiddenPointIds && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onUpdateHiddenPointIds([]);
+                        setVisibilityFilter('visible');
+                        showNotice('すべての座標点を表示に戻しました');
+                      }}
+                      className="min-h-[28px] px-2 rounded-md bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#92400E] text-[10.5px] font-extrabold whitespace-nowrap"
+                    >
+                      すべて表示に戻す
                     </button>
                   )}
                 </div>
@@ -884,7 +1028,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                       onClick={() => setFilterType(f.id)}
                       className={`min-h-[32px] px-2.5 rounded-md text-[11px] font-bold whitespace-nowrap border ${
                         filterType === f.id
-                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
+                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
                           : 'bg-white border-slate-200 text-slate-700'
                       }`}
                     >
@@ -904,7 +1048,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                       onClick={() => setStationFilterKey('all')}
                       className={`min-h-[28px] px-2 rounded-md text-[10.5px] font-bold whitespace-nowrap border ${
                         activeStationFilterKey === 'all'
-                          ? 'bg-amber-100 border-[#CA8A04] text-slate-950 font-extrabold'
+                          ? 'bg-amber-100 border-[#CA8A04] text-slate-950'
                           : 'bg-white border-slate-200 text-slate-700'
                       }`}
                     >
@@ -919,7 +1063,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                           onClick={() => setStationFilterKey(g.key)}
                           className={`min-h-[28px] px-2 rounded-md text-[10.5px] font-bold whitespace-nowrap border flex items-center gap-1 ${
                             activeStationFilterKey === g.key
-                              ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
+                              ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
                               : 'bg-white border-slate-200 text-slate-700'
                           }`}
                         >
@@ -979,7 +1123,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-amber-200">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <select
                           aria-label="一括変更先種別"
                           value={batchTypeTarget}
@@ -998,6 +1142,26 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                         >
                           種別を一括変更
                         </button>
+                        {onUpdateHiddenPointIds && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setBatchVisibility(validSelectedIds, true)}
+                              className="h-8 px-2 rounded bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-bold flex items-center gap-1"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>表示</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBatchVisibility(validSelectedIds, false)}
+                              className="h-8 px-2 rounded bg-slate-100 border border-slate-300 text-slate-700 text-[11px] font-bold flex items-center gap-1"
+                            >
+                              <EyeOff className="w-3.5 h-3.5" />
+                              <span>非表示</span>
+                            </button>
+                          </>
+                        )}
                       </div>
 
                       {!confirmBulkDelete ? (
@@ -1206,7 +1370,11 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                         <div
                           key={pt.id}
                           className={`px-2.5 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-                            validSelectedIds.includes(pt.id) ? 'bg-amber-50/50' : ''
+                            hiddenIdSet.has(pt.id)
+                              ? 'bg-slate-100/80 opacity-75'
+                              : validSelectedIds.includes(pt.id)
+                              ? 'bg-amber-50/50'
+                              : ''
                           }`}
                         >
                           <div className="flex items-start gap-2.5 min-w-0">
@@ -1220,6 +1388,11 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 font-bold flex-wrap">
                                 <span className="font-mono text-sm text-slate-900">{pt.name}</span>
+                                {hiddenIdSet.has(pt.id) && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 text-slate-700 border border-slate-300 font-extrabold">
+                                    非表示中
+                                  </span>
+                                )}
                                 <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200 font-bold">
                                   {typeLabel(pt.type)}
                                 </span>
@@ -1247,6 +1420,25 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
                           </div>
 
                           <div className="flex flex-nowrap items-center justify-end sm:justify-start gap-1 shrink-0">
+                            {onUpdateHiddenPointIds && (
+                              <button
+                                type="button"
+                                onClick={() => togglePointVisibility(pt.id)}
+                                title={hiddenIdSet.has(pt.id) ? '図面・一覧に表示する' : '図面・一覧から非表示にする'}
+                                aria-label={hiddenIdSet.has(pt.id) ? `${pt.name}を表示` : `${pt.name}を非表示`}
+                                className={`min-h-[28px] min-w-[28px] sm:min-h-[34px] sm:min-w-[34px] rounded border flex items-center justify-center shrink-0 ${
+                                  hiddenIdSet.has(pt.id)
+                                    ? 'bg-slate-200 border-slate-300 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700'
+                                    : 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-slate-100'
+                                }`}
+                              >
+                                {hiddenIdSet.has(pt.id) ? (
+                                  <EyeOff className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Eye className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => setDetailPoint(pt)}
@@ -2452,7 +2644,14 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
       )}
 
       {/* ==================== MODE 2: ファイル出力 (FIELD-POCKET 基本操作-242+) ==================== */}
-      {mainMode === 'export' && (
+      {mainMode === 'export' && (() => {
+        const exportTargetIds =
+          exportScope === 'selected' && validSelectedIds.length > 0
+            ? validSelectedIds
+            : exportScope === 'visible'
+            ? visiblePointList.map((p) => p.id)
+            : undefined;
+        return (
         <div className="flex-1 overflow-y-auto p-3 space-y-3 text-xs">
           {/* Scope Selector */}
           <div className="bg-white rounded-xl border border-slate-300 p-3 space-y-2 shadow-xs">
@@ -2460,9 +2659,9 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setExportSelectedOnly(false)}
+                onClick={() => setExportScope('all')}
                 className={`min-h-[34px] px-3 rounded-lg border font-bold ${
-                  !exportSelectedOnly
+                  exportScope === 'all'
                     ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
                     : 'bg-slate-50 border-slate-300 text-slate-700'
                 }`}
@@ -2471,10 +2670,21 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setExportScope('visible')}
+                className={`min-h-[34px] px-3 rounded-lg border font-bold ${
+                  exportScope === 'visible'
+                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
+                    : 'bg-slate-50 border-slate-300 text-slate-700'
+                }`}
+              >
+                表示中の点のみ ({visiblePointList.length}点)
+              </button>
+              <button
+                type="button"
                 disabled={validSelectedIds.length === 0}
-                onClick={() => setExportSelectedOnly(true)}
+                onClick={() => setExportScope('selected')}
                 className={`min-h-[34px] px-3 rounded-lg border font-bold disabled:opacity-45 ${
-                  exportSelectedOnly && validSelectedIds.length > 0
+                  exportScope === 'selected' && validSelectedIds.length > 0
                     ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
                     : 'bg-slate-50 border-slate-300 text-slate-700'
                 }`}
@@ -2493,11 +2703,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  exportSubsetSIMA(
-                    exportSelectedOnly && validSelectedIds.length > 0 ? validSelectedIds : undefined
-                  )
-                }
+                onClick={() => exportSubsetSIMA(exportTargetIds)}
                 className="min-h-[38px] px-4 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold flex items-center gap-1"
               >
                 <Download className="w-4 h-4" />
@@ -2540,11 +2746,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  exportSubsetAPA(
-                    exportSelectedOnly && validSelectedIds.length > 0 ? validSelectedIds : undefined
-                  )
-                }
+                onClick={() => exportSubsetAPA(exportTargetIds)}
                 className="min-h-[38px] px-4 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold flex items-center gap-1 shrink-0"
               >
                 <Download className="w-4 h-4" />
@@ -2553,7 +2755,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
               <label className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded bg-slate-50 border border-slate-200 font-bold cursor-pointer">
-                <span>座標レコード (G) を出力 ({job.points.length}点)</span>
+                <span>座標レコード (G) を出力 ({exportTargetIds ? exportTargetIds.length : job.points.length}点)</span>
                 <input
                   type="checkbox"
                   checked={apaIncludeCoords}
@@ -2593,11 +2795,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() =>
-                  exportSubsetCSV(
-                    exportSelectedOnly && validSelectedIds.length > 0 ? validSelectedIds : undefined
-                  )
-                }
+                onClick={() => exportSubsetCSV(exportTargetIds)}
                 className="w-full min-h-[38px] rounded-lg bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold flex items-center justify-center gap-1"
               >
                 <Download className="w-4 h-4" />
@@ -2738,7 +2936,8 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
             </div>
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* ==================== MODE 3: ファイル入力 ==================== */}
       {mainMode === 'import' && (
@@ -3152,6 +3351,7 @@ export const PointsManagerPanel: React.FC<PointsManagerPanelProps> = ({
           />
         );
       })()}
+      </div>
     </div>
   );
 };

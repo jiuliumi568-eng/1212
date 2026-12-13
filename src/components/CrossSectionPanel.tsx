@@ -988,7 +988,7 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => startMode(item.id)}
-                className="w-full min-h-[68px] px-3.5 rounded-xl bg-white hover:bg-[#FEFCE8] border-2 border-slate-200 hover:border-[#CA8A04] text-left flex items-center gap-3 active:scale-[0.99] transition-all shadow-2xs"
+                className="w-full min-h-[68px] px-3.5 rounded-xl bg-white hover:bg-[#FEFCE8] border-2 border-slate-200 hover:border-[#CA8A04] text-left flex items-center gap-3 transition-colors shadow-2xs"
               >
                 {item.icon}
                 <div className="min-w-0">
@@ -1303,7 +1303,8 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
           />
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
+        <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="flex-1 overflow-y-auto p-3 space-y-2.5 text-xs">
           {/* Mode-specific Header Settings */}
           <div className="rounded-xl bg-white border border-slate-200 p-2.5 space-y-2 shadow-2xs">
             <div className="grid grid-cols-2 gap-2">
@@ -1352,7 +1353,7 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
                         onClick={() => setRadialAxisMode(opt.id)}
                         className={`min-h-[40px] px-1.5 rounded-xl font-bold text-[11px] border ${
                           radialAxisMode === opt.id
-                            ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
+                            ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
                             : 'bg-slate-50 border-slate-300 text-slate-700'
                         }`}
                       >
@@ -1506,7 +1507,7 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
                       onClick={() => setSampleKind(kind)}
                       className={`min-h-[40px] px-1 rounded-xl font-bold text-xs border truncate ${
                         sampleKind === kind
-                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
+                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
                           : 'bg-slate-50 hover:bg-amber-50 border-slate-300 text-slate-700'
                       }`}
                     >
@@ -1679,17 +1680,22 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
             </div>
           )}
 
-          {errorMsg && (
-            <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-300 text-red-700 font-bold flex items-center gap-1.5">
-              <AlertTriangle className="w-4 h-4 shrink-0" />
-              <span>{errorMsg}</span>
-            </div>
-          )}
+          </div>
 
-          {notice && (
-            <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 font-bold flex items-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{notice}</span>
+          {(errorMsg || notice) && (
+            <div className="absolute bottom-2 left-3 right-3 z-20 space-y-1.5 pointer-events-none text-xs">
+              {errorMsg && (
+                <div className="px-3 py-2 rounded-xl bg-red-50 border border-red-300 text-red-700 font-bold flex items-center gap-1.5 shadow-md">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+              {notice && (
+                <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 font-bold flex items-center gap-1.5 shadow-md">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{notice}</span>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1811,7 +1817,7 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
                       onClick={() => setCandidateTab('samples')}
                       className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                         candidateTab === 'samples'
-                          ? 'bg-[#FACC15] text-slate-950 font-extrabold'
+                          ? 'bg-[#FACC15] text-slate-950'
                           : 'text-slate-600'
                       }`}
                     >
@@ -1822,7 +1828,7 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
                       onClick={() => setCandidateTab('points')}
                       className={`px-2 py-0.5 rounded text-[10px] font-bold ${
                         candidateTab === 'points'
-                          ? 'bg-[#FACC15] text-slate-950 font-extrabold'
+                          ? 'bg-[#FACC15] text-slate-950'
                           : 'text-slate-600'
                       }`}
                     >
@@ -1905,10 +1911,10 @@ export const CrossSectionPanel: React.FC<CrossSectionPanelProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleObserveOverlapCandidate(cand.id)}
-                                className={`min-h-[36px] px-3 rounded-lg font-bold text-xs ${
+                                className={`min-h-[36px] px-3 rounded-lg border font-bold text-xs ${
                                   isObserved
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 font-extrabold'
+                                    ? 'bg-emerald-600 border-emerald-700 text-white'
+                                    : 'bg-[#FACC15] hover:bg-[#EAB308] border-[#CA8A04] text-slate-950'
                                 }`}
                               >
                                 {isObserved ? '再観測' : '観測'}

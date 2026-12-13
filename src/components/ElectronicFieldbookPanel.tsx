@@ -667,7 +667,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
             type="button"
             onClick={() => setObsMode('round')}
             className={`px-3 py-1.5 ${
-              obsMode === 'round' ? 'bg-[#FACC15] text-slate-950 font-extrabold' : 'bg-white text-slate-700'
+              obsMode === 'round' ? 'bg-[#FACC15] text-slate-950' : 'bg-white text-slate-700'
             }`}
           >
             対回
@@ -676,7 +676,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
             type="button"
             onClick={() => setObsMode('single')}
             className={`px-3 py-1.5 ${
-              obsMode === 'single' ? 'bg-[#FACC15] text-slate-950 font-extrabold' : 'bg-white text-slate-700'
+              obsMode === 'single' ? 'bg-[#FACC15] text-slate-950' : 'bg-white text-slate-700'
             }`}
           >
             単回
@@ -697,7 +697,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
               onClick={() => setViewMode(v.id)}
               className={`px-2.5 py-1.5 ${
                 viewMode === v.id
-                  ? 'bg-[#F59E0B] text-slate-950 font-extrabold'
+                  ? 'bg-[#F59E0B] text-slate-950'
                   : 'bg-white text-slate-700 hover:bg-slate-100'
               }`}
             >
@@ -827,7 +827,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
         </div>
       ) : (
         /* HVS Large Tabular Readout */
-        <div className="flex-1 flex flex-col justify-center px-4 py-3 space-y-3 overflow-y-auto">
+        <div className="relative flex-1 min-h-0 flex flex-col justify-center px-4 py-3 space-y-3 overflow-y-auto">
           <div className="rounded-xl bg-white border border-slate-200 divide-y divide-slate-200 font-mono tabular-nums shadow-2xs">
             <div className="px-4 py-3.5 flex items-baseline justify-between gap-2">
               <span className="font-sans text-sm font-bold text-slate-600">水平角 (HA)</span>
@@ -860,7 +860,7 @@ export const ElectronicFieldbookPanel: React.FC<ElectronicFieldbookPanelProps> =
           )}
 
           {notice && (
-            <div className="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 text-xs font-bold flex items-center gap-1.5">
+            <div className="absolute bottom-3 left-4 right-4 z-20 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-700 text-xs font-bold flex items-center gap-1.5 shadow-md pointer-events-none">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{notice}</span>
             </div>

@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   Copy,
   Download,
+  Eye,
+  EyeOff,
   Globe,
   Map as MapIcon,
   Table2,
@@ -57,6 +59,8 @@ interface DataExchangePanelProps {
   onOpenSettingsGis?: () => void;
   onOpenBrowse: () => void;
   onOpenMap: () => void;
+  hiddenPointCount?: number;
+  onOpenPointVisibility?: () => void;
 }
 
 export const DataExchangePanel: React.FC<DataExchangePanelProps> = ({
@@ -69,6 +73,8 @@ export const DataExchangePanel: React.FC<DataExchangePanelProps> = ({
   onOpenSettingsGis,
   onOpenBrowse,
   onOpenMap,
+  hiddenPointCount = 0,
+  onOpenPointVisibility,
 }) => {
   const [notice, setNotice] = useState<{text: string; showMapLink?: boolean} | null>(null);
   const [modal, setModal] = useState<'register' | 'import_cfg' | null>(null);
@@ -207,6 +213,7 @@ export const DataExchangePanel: React.FC<DataExchangePanelProps> = ({
         rounds: Array.isArray(parsed.rounds) ? parsed.rounds : [],
         crossSections: Array.isArray(parsed.crossSections) ? parsed.crossSections : [],
         alignmentRoute: parsed.alignmentRoute ?? null,
+        hiddenPointIds: Array.isArray(parsed.hiddenPointIds) ? parsed.hiddenPointIds : [],
       };
       onRestoreJobBackup?.(normalizedJob);
       showNotice(
@@ -379,16 +386,47 @@ export const DataExchangePanel: React.FC<DataExchangePanelProps> = ({
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{notice.text}</span>
             </div>
-            {notice.showMapLink && (
-              <button
-                type="button"
-                onClick={onOpenMap}
-                className="min-h-[36px] px-3 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap"
-              >
-                <MapIcon className="w-3.5 h-3.5" />
-                <span>現場マップで表示 →</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {notice.showMapLink && onOpenPointVisibility && (
+                <button
+                  type="button"
+                  onClick={onOpenPointVisibility}
+                  className="min-h-[36px] px-3 rounded-lg bg-white hover:bg-amber-50 border border-[#CA8A04] text-[#92400E] text-xs font-extrabold flex items-center gap-1 whitespace-nowrap"
+                >
+                  {hiddenPointCount > 0 ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  <span>表示点を選択 (接頭辞等)</span>
+                </button>
+              )}
+              {notice.showMapLink && (
+                <button
+                  type="button"
+                  onClick={onOpenMap}
+                  className="min-h-[36px] px-3 rounded-lg bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 text-xs font-extrabold flex items-center gap-1 whitespace-nowrap"
+                >
+                  <MapIcon className="w-3.5 h-3.5" />
+                  <span>現場マップで表示 →</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {onOpenPointVisibility && job.points.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs">
+            <div className="text-slate-700 font-bold">
+              図面・一覧の表示点: <span className="font-mono font-extrabold text-slate-950">{Math.max(0, job.points.length - hiddenPointCount)} / {job.points.length}点</span>
+              {hiddenPointCount > 0 && (
+                <span className="ml-1.5 text-[#92400E] font-extrabold">({hiddenPointCount}点 非表示中)</span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onOpenPointVisibility}
+              className="min-h-[32px] px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#92400E] text-[11px] font-extrabold flex items-center gap-1 whitespace-nowrap"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>表示する点・接頭辞を選択</span>
+            </button>
           </div>
         )}
 

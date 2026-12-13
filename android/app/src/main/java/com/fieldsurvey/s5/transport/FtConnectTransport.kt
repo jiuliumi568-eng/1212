@@ -25,6 +25,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.channels.Channel
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -124,10 +125,16 @@ class FtConnectTransport(
     var connectionLabel: String = "FTConnect未接続"
         private set
 
+    private data class IpcResponse(
+        val arg1: Int,
+        val arg2: Int,
+        val data: Bundle
+    )
+
     private var serviceMessenger: Messenger? = null
     private var serviceBound = false
     private var bindDeferred: CompletableDeferred<Boolean>? = null
-    private val pendingResponses = ConcurrentHashMap<Int, CompletableDeferred<Bundle?>>()
+    private val pendingResponses = ConcurrentHashMap<Int, CompletableDeferred<IpcResponse>>()
     private val requestToResponseMap = ConcurrentHashMap<Int, Int>()
     private val sendMutex = Mutex()
     private val opMutex = Mutex()
@@ -149,28 +156,42 @@ class FtConnectTransport(
     @Volatile private var isSearching: Boolean = false
     @Volatile private var isObserving: Boolean = false
     private val observeEpoch = AtomicLong(0L)
+    private val searchEpoch = AtomicLong(0L)
+    @Volatile private var observeChannel: Channel<IpcResponse>? = null
+    @Volatile private var searchStateChannel: Channel<IpcResponse>? = null
+    @Volatile private var monitoringLockWaiter: CompletableDeferred<Boolean>? = null
+    @Volatile private var lastKnownPrismLocked: Boolean? = null
+    @Volatile private var lastLoggedAutoLockRaw: String? = null
     @Volatile private var lastTargetSwitchAtMs: Long = 0L
 
     // Cached FTConnect settings from MSG_GET_SETTING_PARAM_RESPONSE
     @Volatile private var cachedTargetType: Int = 0
     @Volatile private var cachedActiveTargetId: Int = 0
+    @Volatile private var cachedPrismTargetId: Int = 0
     @Volatile private var cachedUseLaser: Boolean = false
     @Volatile private var cachedGuideLight: Boolean = true
     @Volatile private var cachedTargetLockMode: Int = 1
+    @Volatile private var settingsLoadedFromService: Boolean = false
 
     private val incomingHandler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
-            val data = msg.data?.apply { classLoader = context.classLoader }
+            val rawData = msg.data?.apply { classLoader = context.classLoader }
+            val resp = IpcResponse(msg.arg1, msg.arg2, rawData ?: Bundle())
             val waiter = pendingResponses.remove(msg.what)
             if (waiter != null) {
-                waiter.complete(data)
+                waiter.complete(resp)
             } else {
                 val mappedRespWhat = requestToResponseMap.remove(msg.what)
                 if (mappedRespWhat != null) {
-                    pendingResponses.remove(mappedRespWhat)?.complete(data)
+                    pendingResponses.remove(mappedRespWhat)?.complete(resp)
                 }
             }
-            handleServiceNotification(msg.what, msg.arg1, msg.arg2, data)
+            if (msg.what == MSG_OBSERVE_RESPONSE) {
+                observeChannel?.trySend(resp)
+            } else if (msg.what == MSG_SEARCH_STATE) {
+                searchStateChannel?.trySend(resp)
+            }
+            handleServiceNotification(msg.what, msg.arg1, msg.arg2, rawData)
         }
     }
 
@@ -246,6 +267,126 @@ class FtConnectTransport(
         }
     }
 
+    private fun readBooleanCompat(data: Bundle, key: String, defaultValue: Boolean = false): Boolean {
+        if (!data.containsKey(key)) return defaultValue
+        @Suppress("DEPRECATION")
+        val raw = data.get(key) ?: return defaultValue
+        return when (raw) {
+            is Boolean -> raw
+            is Number -> raw.toInt() != 0
+            is String -> {
+                val s = raw.trim().lowercase()
+                when {
+                    s == "true" || s == "1" || s == "yes" || s == "on" || s == "ok" -> true
+                    s == "false" || s == "0" || s == "no" || s == "off" || s == "ng" || s.isEmpty() -> false
+                    s.contains("unlock") || s.contains("lost") || s.contains("none") -> false
+                    s.contains("lock") || s.contains("catch") || s.contains("found") -> true
+                    else -> s.toIntOrNull()?.let { it != 0 } ?: defaultValue
+                }
+            }
+            else -> defaultValue
+        }
+    }
+
+    private fun readIntCompat(data: Bundle, key: String, defaultValue: Int): Int {
+        if (!data.containsKey(key)) return defaultValue
+        @Suppress("DEPRECATION")
+        val raw = data.get(key) ?: return defaultValue
+        return when (raw) {
+            is Number -> raw.toInt()
+            is Boolean -> if (raw) 1 else 0
+            is String -> raw.trim().toIntOrNull() ?: defaultValue
+            else -> defaultValue
+        }
+    }
+
+    private fun readBatteryPctCompat(data: Bundle): Int? {
+        if (!data.containsKey("battery_state")) return null
+        @Suppress("DEPRECATION")
+        val raw = data.get("battery_state") ?: return null
+        return when (raw) {
+            is Number -> raw.toInt()
+            is String -> raw.trim().toIntOrNull()
+            else -> null
+        }
+    }
+
+    private fun isInProgressStateString(raw: Any?): Boolean {
+        val s = (raw as? String)?.trim()?.lowercase() ?: return false
+        return s.contains("searching") ||
+            s.contains("in_progress") ||
+            s.contains("progress") ||
+            s.contains("running") ||
+            s.contains("busy") ||
+            s.contains("wait") ||
+            s == "-1"
+    }
+
+    private fun readAutoLockState(data: Bundle?): Boolean? {
+        if (data == null) return null
+        val keys = listOf("auto_lock_state", "lock_state", "prism_lock", "prism_lock_state")
+        for (key in keys) {
+            if (data.containsKey(key)) {
+                @Suppress("DEPRECATION")
+                val raw = data.get(key)
+                if (isInProgressStateString(raw)) return null
+                val parsed = readBooleanCompat(data, key)
+                val rawDesc = "$key=${raw}(${raw?.javaClass?.simpleName ?: "null"})->$parsed"
+                if (rawDesc != lastLoggedAutoLockRaw) {
+                    lastLoggedAutoLockRaw = rawDesc
+                    emitJsonEvent("ft_log") {
+                        put("message", "IPC AUTO_LOCK_STATE $rawDesc")
+                    }
+                }
+                return parsed
+            }
+        }
+        return null
+    }
+
+    private fun readSearchOrLockState(data: Bundle?): Boolean? {
+        if (data == null) return null
+        readAutoLockState(data)?.let { return it }
+        val extraKeys = listOf(
+            "search_state",
+            "search_result",
+            "target_lock_state",
+            "tracking_state",
+            "locked",
+            "prism_detected",
+            "is_locked",
+            "result"
+        )
+        for (key in extraKeys) {
+            if (data.containsKey(key)) {
+                @Suppress("DEPRECATION")
+                val raw = data.get(key) ?: continue
+                if (isInProgressStateString(raw)) return null
+                if (raw is Number && raw.toInt() < 0) return null
+                val parsed = readBooleanCompat(data, key)
+                val rawDesc = "$key=${raw}(${raw.javaClass.simpleName})->$parsed"
+                if (rawDesc != lastLoggedAutoLockRaw) {
+                    lastLoggedAutoLockRaw = rawDesc
+                    emitJsonEvent("ft_log") {
+                        put("message", "IPC SEARCH_STATE_PARSED $rawDesc")
+                    }
+                }
+                return parsed
+            }
+        }
+        return null
+    }
+
+    private fun readResultFlag(data: Bundle?, vararg keys: String): Boolean? {
+        if (data == null) return null
+        for (key in keys) {
+            if (data.containsKey(key)) {
+                return readBooleanCompat(data, key, false)
+            }
+        }
+        return null
+    }
+
     private fun summarizeBundle(data: Bundle?): String {
         if (data == null) return "null"
         return runCatching {
@@ -295,8 +436,20 @@ class FtConnectTransport(
                 if (raw is Number && raw.toInt() != 0) {
                     target.put("errorCode", raw.toInt())
                 } else if (raw is String) {
-                    val existing = target.optString("error", "")
-                    if (existing.isEmpty()) target.put("error", raw)
+                    val norm = raw.trim().lowercase()
+                    val isStatusOnly = lower.contains("status") && !lower.contains("err") && !lower.contains("warn")
+                    val isBenignStatus = isStatusOnly && (
+                        norm == "ok" || norm == "none" || norm == "normal" ||
+                            norm == "0" || norm == "1" || norm == "true" ||
+                            norm == "success" || norm == "ready" || norm == "locked" ||
+                            norm == "unlocked" || norm == "searching" || norm == "idle" ||
+                            norm == "active" || norm == "complete" || norm == "completed" ||
+                            norm == "done"
+                        )
+                    if (!isBenignStatus) {
+                        val existing = target.optString("error", "")
+                        if (existing.isEmpty()) target.put("error", raw)
+                    }
                 }
             }
         }
@@ -314,18 +467,21 @@ class FtConnectTransport(
         when (what) {
             MSG_MONITORING_GET -> {
                 if (data == null) return
+                val locked = readAutoLockState(data)
+                if (locked != null) {
+                    lastKnownPrismLocked = locked
+                    monitoringLockWaiter?.complete(locked)
+                    monitoringLockWaiter = null
+                }
                 emitJsonEvent("monitoring") {
                     val ha = readDoubleCompat(data, "observe_angle_h")
                     val va = readDoubleCompat(data, "observe_angle_v")
                     if (ha.isFinite()) put("haRad", ha)
                     if (va.isFinite()) put("vaRad", va)
-                    if (data.containsKey("auto_lock_state")) {
-                        put("prismLocked", data.getBoolean("auto_lock_state"))
+                    if (locked != null) {
+                        put("prismLocked", locked)
                     }
-                    if (data.containsKey("battery_state")) {
-                        val battStr = data.getString("battery_state")
-                        battStr?.toIntOrNull()?.let { put("batteryPct", it) }
-                    }
+                    readBatteryPctCompat(data)?.let { put("batteryPct", it) }
                     val err = data.getString("error_message")
                     if (!err.isNullOrEmpty()) put("error", err)
                     appendExtraTiltAndErrorFields(this, arg1, arg2, data)
@@ -334,6 +490,10 @@ class FtConnectTransport(
 
             MSG_OBSERVE_RESPONSE -> {
                 if (data == null) return
+                val locked = readAutoLockState(data)
+                if (locked != null) {
+                    lastKnownPrismLocked = locked
+                }
                 emitJsonEvent("observe") {
                     val ha = readDoubleCompat(data, "observe_angle_h")
                     val va = readDoubleCompat(data, "observe_angle_v")
@@ -341,12 +501,10 @@ class FtConnectTransport(
                     if (ha.isFinite()) put("haRad", ha)
                     if (va.isFinite()) put("vaRad", va)
                     if (sd.isFinite() && sd > 0.001) put("sd", sd)
-                    if (data.containsKey("auto_lock_state")) {
-                        put("prismLocked", data.getBoolean("auto_lock_state"))
+                    if (locked != null) {
+                        put("prismLocked", locked)
                     }
-                    if (data.containsKey("battery_state")) {
-                        data.getString("battery_state")?.toIntOrNull()?.let { put("batteryPct", it) }
-                    }
+                    readBatteryPctCompat(data)?.let { put("batteryPct", it) }
                     val err = data.getString("error_message")
                     if (!err.isNullOrEmpty()) put("error", err)
                     appendExtraTiltAndErrorFields(this, arg1, arg2, data)
@@ -355,14 +513,20 @@ class FtConnectTransport(
 
             MSG_GET_SETTING_PARAM_RESPONSE -> {
                 if (data != null) {
-                    cachedTargetType = data.getInt("target_type", cachedTargetType)
-                    cachedActiveTargetId = data.getInt("active_target_id", cachedActiveTargetId)
-                    cachedUseLaser = data.getBoolean("use_laser", cachedUseLaser)
-                    cachedGuideLight = data.getBoolean("guide_light", cachedGuideLight)
-                    cachedTargetLockMode = data.getInt("target_lock_mode", cachedTargetLockMode)
+                    cachedTargetType = readIntCompat(data, "target_type", cachedTargetType)
+                    val gotTargetId = readIntCompat(data, "active_target_id", cachedActiveTargetId)
+                    cachedActiveTargetId = gotTargetId
+                    if (cachedTargetType != 1 && gotTargetId > 0) {
+                        cachedPrismTargetId = gotTargetId
+                    }
+                    cachedUseLaser = readBooleanCompat(data, "use_laser", cachedUseLaser)
+                    cachedGuideLight = readBooleanCompat(data, "guide_light", cachedGuideLight)
+                    cachedTargetLockMode = readIntCompat(data, "target_lock_mode", cachedTargetLockMode)
+                    settingsLoadedFromService = true
                     emitJsonEvent("settings") {
                         put("targetType", cachedTargetType)
                         put("activeTargetId", cachedActiveTargetId)
+                        put("prismTargetId", cachedPrismTargetId)
                         put("useLaser", cachedUseLaser)
                         put("guideLight", cachedGuideLight)
                         put("targetLockMode", cachedTargetLockMode)
@@ -370,10 +534,45 @@ class FtConnectTransport(
                 }
             }
 
+            MSG_GET_PRISM_TARGET_RESPONSE -> {
+                if (data != null) {
+                    var tid = listOf("active_target_id", "prism_target_id", "target_id", "id", "target")
+                        .firstNotNullOfOrNull { k ->
+                            if (data.containsKey(k)) readIntCompat(data, k, 0).takeIf { it > 0 } else null
+                        } ?: 0
+                    if (tid <= 0) {
+                        for (arrKey in listOf("target_ids", "prism_target_ids", "targets")) {
+                            if (!data.containsKey(arrKey)) continue
+                            @Suppress("DEPRECATION")
+                            val rawArr = data.get(arrKey)
+                            val firstPos = when (rawArr) {
+                                is IntArray -> rawArr.firstOrNull { it > 0 }
+                                is List<*> -> rawArr.mapNotNull { (it as? Number)?.toInt() ?: it?.toString()?.toIntOrNull() }.firstOrNull { it > 0 }
+                                else -> null
+                            }
+                            if (firstPos != null && firstPos > 0) {
+                                tid = firstPos
+                                break
+                            }
+                        }
+                    }
+                    if (tid > 0) {
+                        cachedPrismTargetId = tid
+                        if (cachedTargetType != 1) {
+                            cachedActiveTargetId = tid
+                        }
+                    }
+                }
+            }
+
             MSG_SEARCH_STATE -> {
+                val locked = readSearchOrLockState(data)
+                if (locked != null) {
+                    lastKnownPrismLocked = locked
+                }
                 emitJsonEvent("search_state") {
-                    if (data?.containsKey("auto_lock_state") == true) {
-                        put("prismLocked", data.getBoolean("auto_lock_state"))
+                    if (locked != null) {
+                        put("prismLocked", locked)
                     }
                     val err = data?.getString("error_message")
                     if (!err.isNullOrEmpty()) put("error", err)
@@ -382,6 +581,10 @@ class FtConnectTransport(
             }
 
             MSG_TRACKING_STATE_CHANGED -> {
+                val locked = readSearchOrLockState(data)
+                if (locked != null) {
+                    lastKnownPrismLocked = locked
+                }
                 emitJsonEvent("tracking_state") {
                     if (data != null) {
                         val ha = readDoubleCompat(data, "observe_angle_h")
@@ -391,11 +594,11 @@ class FtConnectTransport(
                         if (va.isFinite()) put("vaRad", va)
                         if (sd.isFinite() && sd > 0.001) put("sd", sd)
                     }
-                    if (data?.containsKey("auto_lock_state") == true) {
-                        put("prismLocked", data.getBoolean("auto_lock_state"))
+                    if (locked != null) {
+                        put("prismLocked", locked)
                     }
-                    if (data?.containsKey("battery_state") == true) {
-                        data.getString("battery_state")?.toIntOrNull()?.let { put("batteryPct", it) }
+                    if (data != null) {
+                        readBatteryPctCompat(data)?.let { put("batteryPct", it) }
                     }
                     val err = data?.getString("error_message")
                     if (!err.isNullOrEmpty()) put("error", err)
@@ -414,7 +617,17 @@ class FtConnectTransport(
                 isRotating = false
                 isSearching = false
                 isObserving = false
+                settingsLoadedFromService = false
+                lastKnownPrismLocked = null
+                lastLoggedAutoLockRaw = null
                 observeEpoch.incrementAndGet()
+                searchEpoch.incrementAndGet()
+                observeChannel?.close()
+                observeChannel = null
+                searchStateChannel?.close()
+                searchStateChannel = null
+                monitoringLockWaiter?.cancel()
+                monitoringLockWaiter = null
                 pendingResponses.values.forEach { it.cancel() }
                 pendingResponses.clear()
                 requestToResponseMap.clear()
@@ -479,13 +692,13 @@ class FtConnectTransport(
         }
     }
 
-    private suspend fun requestRaw(
+    private suspend fun requestRawIpc(
         what: Int,
         responseWhat: Int,
         bundle: Bundle? = null,
         timeoutMs: Long = 8000
-    ): Bundle? {
-        val deferred = CompletableDeferred<Bundle?>()
+    ): IpcResponse {
+        val deferred = CompletableDeferred<IpcResponse>()
         pendingResponses.remove(responseWhat)?.cancel()
         pendingResponses[responseWhat] = deferred
         requestToResponseMap[what] = responseWhat
@@ -499,6 +712,13 @@ class FtConnectTransport(
             requestToResponseMap.remove(what, responseWhat)
         }
     }
+
+    private suspend fun requestRaw(
+        what: Int,
+        responseWhat: Int,
+        bundle: Bundle? = null,
+        timeoutMs: Long = 8000
+    ): Bundle? = requestRawIpc(what, responseWhat, bundle, timeoutMs).data
 
     private suspend fun request(
         what: Int,
@@ -522,7 +742,7 @@ class FtConnectTransport(
 
         // 1. Check FTConnect permission
         val permRes = request(MSG_CHECK_PERMISSION, MSG_CHECK_PERMISSION_RESPONSE, null, 6000)
-        val permOk = permRes?.getBoolean("check_permission_result", false) ?: false
+        val permOk = permRes?.let { readBooleanCompat(it, "check_permission_result", false) } ?: false
         if (!permOk) {
             val err = permRes?.getString("error_message")
             throw IllegalStateException(
@@ -549,7 +769,7 @@ class FtConnectTransport(
             connBundle,
             35000
         )
-        val connOk = connRes?.getBoolean("connect_bluetooth_result", false) ?: false
+        val connOk = connRes?.let { readBooleanCompat(it, "connect_bluetooth_result", false) } ?: false
         if (!connOk) {
             val errMsg = connRes?.getString("error_message")
             throw IllegalStateException(
@@ -559,6 +779,9 @@ class FtConnectTransport(
         }
 
         isConnected = true
+        settingsLoadedFromService = false
+        lastKnownPrismLocked = null
+        lastLoggedAutoLockRaw = null
         val modelName = when (deviceType) {
             0 -> "FOCUS 35"
             1 -> "FOCUS 50"
@@ -572,27 +795,61 @@ class FtConnectTransport(
         runCatching {
             request(MSG_GET_SETTING_PARAM, MSG_GET_SETTING_PARAM_RESPONSE, null, 5000)
         }
+        if (cachedPrismTargetId <= 0) {
+            runCatching {
+                request(MSG_GET_PRISM_TARGET, MSG_GET_PRISM_TARGET_RESPONSE, null, 2000)
+            }
+        }
         val monRes = runCatching {
-            request(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 5000)
+            opMutex.withLock {
+                requestRawIpc(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 5000)
+            }
         }.getOrNull()
         isMonitoringActive = monRes != null
 
         return connectionLabel
     }
 
+    suspend fun getSettings(): JSONObject = opMutex.withLock {
+        ensureConnected()
+        pauseMonitoringLocked()
+        try {
+            runCatching {
+                requestRawIpc(MSG_GET_SETTING_PARAM, MSG_GET_SETTING_PARAM_RESPONSE, null, 4000)
+            }
+            if (cachedPrismTargetId <= 0) {
+                runCatching {
+                    requestRawIpc(MSG_GET_PRISM_TARGET, MSG_GET_PRISM_TARGET_RESPONSE, null, 1800)
+                }
+            }
+            return@withLock JSONObject().apply {
+                put("ok", true)
+                put("targetType", cachedTargetType)
+                put("activeTargetId", cachedActiveTargetId)
+                put("prismTargetId", cachedPrismTargetId)
+                put("useLaser", cachedUseLaser)
+                put("guideLight", cachedGuideLight)
+                put("targetLockMode", cachedTargetLockMode)
+                lastKnownPrismLocked?.let { put("prismLocked", it) }
+            }
+        } finally {
+            resumeMonitoringLocked()
+        }
+    }
+
     private suspend fun pauseMonitoringLocked() {
         if (!isMonitoringActive) return
         runCatching {
-            requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 900)
+            requestRawIpc(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 900)
         }
         isMonitoringActive = false
-        kotlinx.coroutines.delay(140)
+        kotlinx.coroutines.delay(80)
     }
 
     private suspend fun resumeMonitoringLocked() {
         if (!wantMonitoring || isMonitoringActive || isTrackingSessionActive || !isConnected) return
         val res = runCatching {
-            requestRaw(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 1500)
+            requestRawIpc(MSG_MONITORING_START, MSG_MONITORING_START_RESPONSE, null, 1500)
         }.getOrNull()
         isMonitoringActive = res != null
     }
@@ -625,7 +882,7 @@ class FtConnectTransport(
                 val lockRes = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
                     putInt("target_lock_mode", 1)
                 }, 3000)
-                if (lockRes?.getBoolean("working_mode_change_result", false) == true) {
+                if (readResultFlag(lockRes, "working_mode_change_result", "lock_mode_result", "set_lock_mode_result", "result") == true) {
                     cachedTargetLockMode = 1
                     emitJsonEvent("settings") {
                         put("targetType", cachedTargetType)
@@ -678,36 +935,78 @@ class FtConnectTransport(
 
     private suspend fun setLockModeRaw(lockMode: Int): Boolean {
         val lockRes = runCatching {
-            requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
+            requestRawIpc(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
                 putInt("target_lock_mode", lockMode)
             }, 3500)
         }.getOrNull()
-        val ok = lockRes?.getBoolean("working_mode_change_result", false) == true
+        var ok = readResultFlag(
+            lockRes?.data,
+            "working_mode_change_result",
+            "lock_mode_result",
+            "set_lock_mode_result",
+            "result"
+        ) ?: false
+        if (!ok) {
+            val targetTypeForLock = if (lockMode != 0 && cachedTargetType == 1) 0 else cachedTargetType
+            val targetIdForLock = if (targetTypeForLock != 1) {
+                if (cachedActiveTargetId > 0) cachedActiveTargetId else cachedPrismTargetId
+            } else {
+                0
+            }
+            val paramRes = runCatching {
+                requestRawIpc(MSG_SET_SETTING_PARAM, MSG_SET_SETTING_PARAM_RESPONSE, Bundle().apply {
+                    putInt("target_type", targetTypeForLock)
+                    putInt("active_target_id", targetIdForLock)
+                    putBoolean("use_laser", cachedUseLaser)
+                    putBoolean("guide_light", cachedGuideLight)
+                    putInt("target_lock_mode", lockMode)
+                }, 4000)
+            }.getOrNull()
+            ok = readResultFlag(paramRes?.data, "set_parameter_result", "result") ?: false
+            if (ok) {
+                cachedTargetType = targetTypeForLock
+                cachedActiveTargetId = targetIdForLock
+            }
+        }
         if (ok) {
             cachedTargetLockMode = lockMode
+            if (lockMode == 0) {
+                lastKnownPrismLocked = false
+            }
+            emitJsonEvent("settings") {
+                put("targetType", cachedTargetType)
+                put("activeTargetId", cachedActiveTargetId)
+                put("prismTargetId", cachedPrismTargetId)
+                put("useLaser", cachedUseLaser)
+                put("guideLight", cachedGuideLight)
+                put("targetLockMode", cachedTargetLockMode)
+            }
         }
         return ok
     }
 
     private fun extractRotateResult(res: Bundle): Boolean {
         val err = res.getString("error_message")
-        if (res.containsKey("rotate_result")) return res.getBoolean("rotate_result", false)
-        if (res.containsKey("rotate_to_result")) return res.getBoolean("rotate_to_result", false)
-        if (res.containsKey("rotate_start_result")) return res.getBoolean("rotate_start_result", false)
-        if (res.containsKey("rotate_by_result")) return res.getBoolean("rotate_by_result", false)
-        if (res.containsKey("result")) return res.getBoolean("result", false)
+        if (res.containsKey("rotate_result")) return readBooleanCompat(res, "rotate_result", false)
+        if (res.containsKey("rotate_to_result")) return readBooleanCompat(res, "rotate_to_result", false)
+        if (res.containsKey("rotate_start_result")) return readBooleanCompat(res, "rotate_start_result", false)
+        if (res.containsKey("rotate_by_result")) return readBooleanCompat(res, "rotate_by_result", false)
+        if (res.containsKey("result")) return readBooleanCompat(res, "result", false)
         return err.isNullOrEmpty()
     }
 
     suspend fun stopObserve() {
         observeEpoch.incrementAndGet()
         isObserving = false
+        observeChannel?.trySend(
+            IpcResponse(-1, 0, Bundle().apply { putBoolean("aborted", true) })
+        )
         pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.complete(
-            Bundle().apply { putBoolean("aborted", true) }
+            IpcResponse(-1, 0, Bundle().apply { putBoolean("aborted", true) })
         )
         if (isConnected) {
             val stopSent = runCatching {
-                requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 700)
+                requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 700)
                 true
             }.getOrDefault(false)
             if (!stopSent) {
@@ -717,6 +1016,60 @@ class FtConnectTransport(
         isJoystickActive = false
         activeJoystickDir = Int.MIN_VALUE
         activeJoystickSpeed = Int.MIN_VALUE
+    }
+
+    private suspend fun awaitObserveShot(
+        what: Int,
+        withDistance: Boolean,
+        timeoutMs: Long,
+        myObserveEpoch: Long
+    ): IpcResponse {
+        val ch = Channel<IpcResponse>(Channel.UNLIMITED)
+        observeChannel = ch
+        pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.cancel()
+        try {
+            sendFireAndForget(what, null)
+            return withTimeout(timeoutMs) {
+                var lastPartial: IpcResponse? = null
+                val startMs = System.currentTimeMillis()
+                while (true) {
+                    val remaining = timeoutMs - (System.currentTimeMillis() - startMs)
+                    if (remaining <= 0L) {
+                        lastPartial?.let { return@withTimeout it }
+                        throw TimeoutCancellationException("Observe response timeout")
+                    }
+                    val waitSlice = if (lastPartial != null) minOf(remaining, 3500L) else remaining
+                    val msg = withTimeoutOrNull(waitSlice) { ch.receive() }
+                    if (msg == null) {
+                        lastPartial?.let { return@withTimeout it }
+                        throw TimeoutCancellationException("Observe response timeout")
+                    }
+                    if (observeEpoch.get() != myObserveEpoch || msg.data.getBoolean("aborted", false)) {
+                        return@withTimeout msg
+                    }
+                    val err = msg.data.getString("error_message")
+                    val explicitReject =
+                        (msg.data.containsKey("observe_result") && !readBooleanCompat(msg.data, "observe_result", true)) ||
+                            (msg.data.containsKey("result") && !readBooleanCompat(msg.data, "result", true))
+                    val sdVal = readDoubleCompat(msg.data, "observe_slant_distance")
+                    val hasSd = sdVal.isFinite() && sdVal > 0.001
+                    if (!withDistance || !err.isNullOrEmpty() || explicitReject || hasSd) {
+                        return@withTimeout msg
+                    }
+                    lastPartial = msg
+                    emitJsonEvent("ft_log") {
+                        put("message", "IPC OBSERVE 中間応答(SD未確定): ${summarizeBundle(msg.data)} -> 測距完了待機")
+                    }
+                }
+                @Suppress("UNREACHABLE_CODE")
+                throw IllegalStateException("Unreachable")
+            }
+        } finally {
+            if (observeChannel === ch) {
+                observeChannel = null
+            }
+            ch.close()
+        }
     }
 
     suspend fun observe(withDistance: Boolean): JSONObject {
@@ -731,13 +1084,13 @@ class FtConnectTransport(
             if (cachedTargetType == 1 && isTrackingSessionActive) {
                 isTrackingSessionActive = false
                 isTrackingRpcStarted = false
-                runCatching { requestRaw(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }
+                runCatching { requestRawIpc(MSG_TRACKING_STOP, MSG_TRACKING_STOP_RESPONSE, null, 1200) }
                 kotlinx.coroutines.delay(100)
             }
             val fastMode = isTrackingSessionActive
             if (!fastMode) {
                 emitJsonEvent("ft_log") {
-                    put("message", "IPC TX OBSERVE what=$what (withDistance=$withDistance, targetType=$cachedTargetType, lockMode=$cachedTargetLockMode, monitoring=$isMonitoringActive)")
+                    put("message", "IPC TX OBSERVE what=$what (withDistance=$withDistance, targetType=$cachedTargetType, targetId=$cachedActiveTargetId, lockMode=$cachedTargetLockMode, monitoring=$isMonitoringActive)")
                 }
                 // Pause monitoring briefly so continuous angle polling does not collide with EDM shot
                 pauseMonitoringLocked()
@@ -754,9 +1107,8 @@ class FtConnectTransport(
                 if (observeEpoch.get() != myObserveEpoch) {
                     throw CancellationException("観測を中止しました")
                 }
-                pendingResponses.remove(MSG_OBSERVE_RESPONSE)?.cancel()
-                var res = try {
-                    requestRaw(what, MSG_OBSERVE_RESPONSE, null, timeoutMs)
+                var ipcRes = try {
+                    awaitObserveShot(what, withDistance, timeoutMs, myObserveEpoch)
                 } catch (_: TimeoutCancellationException) {
                     if (observeEpoch.get() != myObserveEpoch) {
                         throw CancellationException("観測を中止しました")
@@ -764,24 +1116,25 @@ class FtConnectTransport(
                     emitJsonEvent("ft_log") {
                         put("message", "IPC OBSERVE what=$what タイムアウト(${timeoutMs}ms) -> STOP後に1回再試行")
                     }
-                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                    runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
                     if (!withDistance) {
                         throw IllegalStateException("FTConnect 測角応答タイムアウト")
                     }
                     retried = true
-                    kotlinx.coroutines.delay(220)
+                    kotlinx.coroutines.delay(200)
                     if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
                     try {
-                        requestRaw(what, MSG_OBSERVE_RESPONSE, null, retryTimeoutMs)
+                        awaitObserveShot(what, withDistance, retryTimeoutMs, myObserveEpoch)
                     } catch (_: TimeoutCancellationException) {
-                        runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                        runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
                         if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
                         throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
                     }
                 } catch (_: CancellationException) {
                     throw CancellationException("観測を中止しました")
-                } ?: throw IllegalStateException("FTConnect 観測応答タイムアウト (what=$what)")
+                }
 
+                var res = ipcRes.data
                 if (observeEpoch.get() != myObserveEpoch || res.getBoolean("aborted", false)) {
                     throw CancellationException("観測を中止しました")
                 }
@@ -793,19 +1146,22 @@ class FtConnectTransport(
                 var hasHa = haVal.isFinite()
                 var hasSd = sdVal.isFinite() && sdVal > 0.001
 
-                // Never mutate target_lock_mode or target_type during observe();
-                // if the first response returned without SD and without an instrument error (e.g. stale angle-only packet), retry once cleanly.
+                var explicitReject =
+                    (res.containsKey("observe_result") && !readBooleanCompat(res, "observe_result", true)) ||
+                        (res.containsKey("result") && !readBooleanCompat(res, "result", true))
+
                 if (withDistance && !hasSd && !retried && err.isNullOrEmpty() && observeEpoch.get() == myObserveEpoch) {
-                    runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }
-                    kotlinx.coroutines.delay(200)
+                    runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 500) }
+                    kotlinx.coroutines.delay(180)
                     if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
-                    res = try {
-                        requestRaw(what, MSG_OBSERVE_RESPONSE, null, retryTimeoutMs) ?: res
+                    ipcRes = try {
+                        awaitObserveShot(what, withDistance, retryTimeoutMs, myObserveEpoch)
                     } catch (_: TimeoutCancellationException) {
-                        runCatching { requestRaw(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
+                        runCatching { requestRawIpc(MSG_OBSERVE_STOP, MSG_OBSERVE_STOP_RESPONSE, null, 600) }
                         if (observeEpoch.get() != myObserveEpoch) throw CancellationException("観測を中止しました")
                         throw IllegalStateException("FTConnect 観測応答タイムアウト (視準・ターゲット・測距モードを確認してください)")
                     }
+                    res = ipcRes.data
                     if (observeEpoch.get() != myObserveEpoch || res.getBoolean("aborted", false)) {
                         throw CancellationException("観測を中止しました")
                     }
@@ -815,21 +1171,32 @@ class FtConnectTransport(
                     sdVal = readDoubleCompat(res, "observe_slant_distance")
                     hasHa = haVal.isFinite()
                     hasSd = sdVal.isFinite() && sdVal > 0.001
+                    explicitReject =
+                        (res.containsKey("observe_result") && !readBooleanCompat(res, "observe_result", true)) ||
+                            (res.containsKey("result") && !readBooleanCompat(res, "result", true))
                 }
 
                 if (!err.isNullOrEmpty()) {
                     throw IllegalStateException(err)
                 }
+                if (explicitReject && !hasSd) {
+                    throw IllegalStateException("FTConnect 測距が拒否されました (${summarizeBundle(res)})")
+                }
                 if (withDistance && !hasSd) {
                     throw IllegalStateException("FTConnect 測距値(SD)を取得できませんでした")
+                }
+
+                val obsLocked = readSearchOrLockState(res)
+                if (obsLocked != null) {
+                    lastKnownPrismLocked = obsLocked
                 }
 
                 return@withLock JSONObject().apply {
                     if (hasHa) put("haRad", haVal)
                     if (vaVal.isFinite()) put("vaRad", vaVal)
                     if (hasSd) put("sd", sdVal)
-                    if (res.containsKey("auto_lock_state")) put("prismLocked", res.getBoolean("auto_lock_state"))
-                    res.getString("battery_state")?.toIntOrNull()?.let { put("batteryPct", it) }
+                    if (obsLocked != null) put("prismLocked", obsLocked)
+                    readBatteryPctCompat(res)?.let { put("batteryPct", it) }
                 }
             } finally {
                 isObserving = false
@@ -842,52 +1209,269 @@ class FtConnectTransport(
         }
     }
 
-    suspend fun search(hRangeDeg: Float = 15.0f, vRangeDeg: Float = 15.0f): Boolean = opMutex.withLock {
-        ensureConnected()
-        stopActiveJoystickLocked()
-        pauseMonitoringLocked()
-        isSearching = true
-        try {
-            if (cachedTargetLockMode == 0) {
-                runCatching {
-                    val lockRes = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
-                        putInt("target_lock_mode", 1)
-                    }, 3000)
-                    if (lockRes?.getBoolean("working_mode_change_result", false) == true) {
+    suspend fun search(hRangeDeg: Float = 15.0f, vRangeDeg: Float = 15.0f): Boolean {
+        val mySearchEpoch = searchEpoch.get()
+        return opMutex.withLock {
+            ensureConnected()
+            if (searchEpoch.get() != mySearchEpoch) {
+                return@withLock false
+            }
+            stopActiveJoystickLocked()
+            pauseMonitoringLocked()
+            isSearching = true
+            val stateCh = Channel<IpcResponse>(Channel.UNLIMITED)
+            searchStateChannel = stateCh
+            try {
+                // Ensure non-DR prism/sheet mode and Autolock/Finelock working mode before searching
+                if (cachedTargetType == 1) {
+                    val restoreId = if (cachedPrismTargetId > 0) cachedPrismTargetId else 0
+                    val paramRes = runCatching {
+                        requestRawIpc(MSG_SET_SETTING_PARAM, MSG_SET_SETTING_PARAM_RESPONSE, Bundle().apply {
+                            putInt("target_type", 0)
+                            putInt("active_target_id", restoreId)
+                            putBoolean("use_laser", cachedUseLaser)
+                            putBoolean("guide_light", cachedGuideLight)
+                            putInt("target_lock_mode", 1)
+                        }, 4000)
+                    }.getOrNull()
+                    if (paramRes?.data?.let { readBooleanCompat(it, "set_parameter_result", false) } == true) {
+                        cachedTargetType = 0
+                        cachedActiveTargetId = restoreId
                         cachedTargetLockMode = 1
-                        emitJsonEvent("settings") {
-                            put("targetType", cachedTargetType)
-                            put("activeTargetId", cachedActiveTargetId)
-                            put("useLaser", cachedUseLaser)
-                            put("guideLight", cachedGuideLight)
-                            put("targetLockMode", cachedTargetLockMode)
+                        kotlinx.coroutines.delay(150)
+                    }
+                } else if (cachedTargetLockMode == 0 || !settingsLoadedFromService) {
+                    val wantedLock = if (cachedTargetLockMode == 2) 2 else 1
+                    if (setLockModeRaw(wantedLock)) {
+                        kotlinx.coroutines.delay(100)
+                    }
+                }
+
+                if (searchEpoch.get() != mySearchEpoch) {
+                    return@withLock false
+                }
+
+                data class SearchAttemptResult(
+                    val locked: Boolean,
+                    val startOk: Boolean,
+                    val error: String?,
+                    val attemptElapsedMs: Long,
+                    val sawTerminalFalse: Boolean
+                )
+
+                val hardwareAbortRegex = Regex("tilt|チルト|整準|補償|範囲外|中止|cancel", RegexOption.IGNORE_CASE)
+
+                val totalSearchDeadlineMs = System.currentTimeMillis() + 24000L
+
+                suspend fun runSearchAttempt(bundle: Bundle, label: String): SearchAttemptResult {
+                    while (stateCh.tryReceive().isSuccess) { /* drain stale state events */ }
+                    emitJsonEvent("ft_log") {
+                        put("message", "IPC TX SEARCH_START(10300) [$label] lockMode=$cachedTargetLockMode targetType=$cachedTargetType targetId=$cachedActiveTargetId")
+                    }
+                    val t0 = System.currentTimeMillis()
+                    val startTimeoutMs = (totalSearchDeadlineMs - t0).coerceIn(3000L, 20000L)
+                    val ipcRes = requestRawIpc(MSG_SEARCH_START, MSG_SEARCH_START_RESPONSE, bundle, startTimeoutMs)
+                    val elapsed = System.currentTimeMillis() - t0
+                    emitJsonEvent("ft_log") {
+                        put("message", "IPC RX SEARCH_START_RESPONSE(10301) [$label] ${elapsed}ms arg1=${ipcRes.arg1} arg2=${ipcRes.arg2} ${summarizeBundle(ipcRes.data)}")
+                    }
+                    val err = ipcRes.data.getString("error_message")
+                    val startOk = when {
+                        ipcRes.data.containsKey("search_start_result") -> readBooleanCompat(ipcRes.data, "search_start_result", false)
+                        ipcRes.data.containsKey("result") -> readBooleanCompat(ipcRes.data, "result", false)
+                        !err.isNullOrEmpty() -> false
+                        else -> ipcRes.arg1 >= 0
+                    }
+                    if (!startOk || searchEpoch.get() != mySearchEpoch) {
+                        return SearchAttemptResult(
+                            locked = false,
+                            startOk = startOk,
+                            error = err,
+                            attemptElapsedMs = System.currentTimeMillis() - t0,
+                            sawTerminalFalse = false
+                        )
+                    }
+
+                    // 10301 succeeded: check if lock state was already confirmed inside 10301
+                    val inlineLock = readSearchOrLockState(ipcRes.data)
+                    if (inlineLock == true) {
+                        lastKnownPrismLocked = true
+                        return SearchAttemptResult(
+                            locked = true,
+                            startOk = true,
+                            error = null,
+                            attemptElapsedMs = System.currentTimeMillis() - t0,
+                            sawTerminalFalse = false
+                        )
+                    }
+
+                    // Wait for MSG_SEARCH_STATE (10305) when 10301 returns quickly as an async ACK
+                    val budgetLeft = (totalSearchDeadlineMs - System.currentTimeMillis()).coerceAtLeast(1500L)
+                    val stateWaitMs = minOf(if (elapsed < 1000L) 16000L else 3000L, budgetLeft)
+                    val waitStart = System.currentTimeMillis()
+                    var sawTerminalFalse = false
+                    var sawFalseAtMs = 0L
+                    while (System.currentTimeMillis() - waitStart < stateWaitMs) {
+                        if (searchEpoch.get() != mySearchEpoch) {
+                            return SearchAttemptResult(false, true, null, System.currentTimeMillis() - t0, sawTerminalFalse)
                         }
+                        val remainingWait = (stateWaitMs - (System.currentTimeMillis() - waitStart)).coerceAtLeast(1L)
+                        // If a "false/unlocked" state arrives right at the beginning (<1.5s), it often reflects
+                        // initial "searching/not-locked-yet" state rather than search completion—keep waiting.
+                        val sliceMs = if (sawTerminalFalse && (sawFalseAtMs - t0 >= 1500L)) {
+                            minOf(remainingWait, 700L)
+                        } else if (sawTerminalFalse) {
+                            minOf(remainingWait, 4000L)
+                        } else {
+                            remainingWait
+                        }
+                        val stMsg = withTimeoutOrNull(sliceMs) { stateCh.receive() } ?: break
+                        val stErr = stMsg.data.getString("error_message")
+                        if (!stErr.isNullOrEmpty()) {
+                            return SearchAttemptResult(
+                                locked = false,
+                                startOk = true,
+                                error = stErr,
+                                attemptElapsedMs = System.currentTimeMillis() - t0,
+                                sawTerminalFalse = true
+                            )
+                        }
+                        val stLocked = readSearchOrLockState(stMsg.data)
+                        if (stLocked == true) {
+                            lastKnownPrismLocked = true
+                            return SearchAttemptResult(true, true, null, System.currentTimeMillis() - t0, false)
+                        }
+                        if (stLocked == false) {
+                            sawTerminalFalse = true
+                            sawFalseAtMs = System.currentTimeMillis()
+                        }
+                    }
+
+                    if (searchEpoch.get() != mySearchEpoch) {
+                        return SearchAttemptResult(false, true, null, System.currentTimeMillis() - t0, sawTerminalFalse)
+                    }
+
+                    // If 10305 did not confirm, resume monitoring briefly and read fresh 10810 auto_lock_state
+                    if ((!sawTerminalFalse || (sawFalseAtMs - t0 < 1500L)) && inlineLock == null) {
+                        val lockDeferred = CompletableDeferred<Boolean>()
+                        monitoringLockWaiter = lockDeferred
+                        resumeMonitoringLocked()
+                        val monLocked = withTimeoutOrNull(1100L) { lockDeferred.await() }
+                        if (monitoringLockWaiter === lockDeferred) {
+                            monitoringLockWaiter = null
+                        }
+                        if (monLocked != null) {
+                            lastKnownPrismLocked = monLocked
+                            return SearchAttemptResult(
+                                locked = monLocked,
+                                startOk = true,
+                                error = null,
+                                attemptElapsedMs = System.currentTimeMillis() - t0,
+                                sawTerminalFalse = !monLocked
+                            )
+                        }
+                        // Synchronous 10301 search that took >= 600ms without auto_lock_state key -> trust startOk
+                        val assumed = elapsed >= 600L
+                        return SearchAttemptResult(
+                            locked = assumed,
+                            startOk = true,
+                            error = null,
+                            attemptElapsedMs = System.currentTimeMillis() - t0,
+                            sawTerminalFalse = false
+                        )
+                    }
+
+                    return SearchAttemptResult(
+                        locked = false,
+                        startOk = true,
+                        error = null,
+                        attemptElapsedMs = System.currentTimeMillis() - t0,
+                        sawTerminalFalse = sawTerminalFalse
+                    )
+                }
+
+                val hRad = Math.toRadians(hRangeDeg.toDouble())
+                val vRad = Math.toRadians(vRangeDeg.toDouble())
+                val attempts = listOf(
+                    "doubleRad=${"%.3f".format(hRad)}x${"%.3f".format(vRad)}" to Bundle().apply {
+                        putDouble("search_param_h", hRad)
+                        putDouble("search_param_v", vRad)
+                    },
+                    "doubleDeg=${hRangeDeg}x${vRangeDeg}" to Bundle().apply {
+                        putDouble("search_param_h", hRangeDeg.toDouble())
+                        putDouble("search_param_v", vRangeDeg.toDouble())
+                    },
+                    "floatDeg=${hRangeDeg}x${vRangeDeg}" to Bundle().apply {
+                        putFloat("search_param_h", hRangeDeg)
+                        putFloat("search_param_v", vRangeDeg)
+                    },
+                    "floatRad=${"%.3f".format(hRad)}x${"%.3f".format(vRad)}" to Bundle().apply {
+                        putFloat("search_param_h", hRad.toFloat())
+                        putFloat("search_param_v", vRad.toFloat())
+                    }
+                )
+
+                var lastErr: String? = null
+                for ((idx, pair) in attempts.withIndex()) {
+                    if (searchEpoch.get() != mySearchEpoch) return@withLock false
+                    if (idx > 0 && System.currentTimeMillis() >= totalSearchDeadlineMs - 1500L) {
+                        break
+                    }
+                    if (idx > 0 && isMonitoringActive) {
+                        pauseMonitoringLocked()
+                    }
+                    val res = runSearchAttempt(pair.second, pair.first)
+                    if (searchEpoch.get() != mySearchEpoch) return@withLock false
+                    if (res.locked) {
+                        return@withLock true
+                    }
+                    if (!res.error.isNullOrEmpty()) {
+                        lastErr = res.error
+                        if (hardwareAbortRegex.containsMatchIn(res.error)) {
+                            throw IllegalStateException(res.error)
+                        }
+                    }
+                    val canFallback = !res.startOk || res.attemptElapsedMs < 4500L
+                    if (!canFallback) {
+                        break
+                    }
+                }
+
+                if (!lastErr.isNullOrEmpty()) {
+                    throw IllegalStateException(lastErr)
+                }
+                return@withLock false
+            } finally {
+                isSearching = false
+                if (searchStateChannel === stateCh) {
+                    searchStateChannel = null
+                }
+                chCloseSafe(stateCh)
+                monitoringLockWaiter = null
+                withContext(NonCancellable) {
+                    withTimeoutOrNull(1200) {
+                        resumeMonitoringLocked()
                     }
                 }
             }
-            val res = requestRaw(MSG_SEARCH_START, MSG_SEARCH_START_RESPONSE, Bundle().apply {
-                putFloat("search_param_h", hRangeDeg)
-                putFloat("search_param_v", vRangeDeg)
-            }, 24000) ?: throw IllegalStateException("FTConnect プリズムサーチ応答タイムアウト")
-            val err = res.getString("error_message")
-            val ok = res.getBoolean("search_start_result", false)
-            if (!ok && !err.isNullOrEmpty()) {
-                throw IllegalStateException(err)
-            }
-            return@withLock ok
-        } finally {
-            isSearching = false
-            resumeMonitoringLocked()
         }
     }
 
+    private fun chCloseSafe(ch: Channel<IpcResponse>) {
+        runCatching { ch.close() }
+    }
+
     suspend fun stopSearch(): Boolean {
-        if (!isSearching) return true
+        searchEpoch.incrementAndGet()
         isSearching = false
+        searchStateChannel?.trySend(
+            IpcResponse(-1, 0, Bundle().apply { putString("error_message", "サーチを中止しました") })
+        )
+        pendingResponses.remove(MSG_SEARCH_START_RESPONSE)?.cancel()
         val res = runCatching {
-            requestRaw(MSG_SEARCH_STOP, MSG_SEARCH_STOP_RESPONSE, null, 1500)
+            requestRawIpc(MSG_SEARCH_STOP, MSG_SEARCH_STOP_RESPONSE, null, 1500)
         }.getOrNull()
-        return res?.getBoolean("search_stop_result", false) ?: false
+        return res?.data?.let { readBooleanCompat(it, "search_stop_result", false) } ?: false
     }
 
     suspend fun turnTo(haRad: Double, vaRad: Double): Boolean = opMutex.withLock {
@@ -1143,23 +1727,17 @@ class FtConnectTransport(
         pauseMonitoringLocked()
         try {
             emitJsonEvent("ft_log") {
-                put("message", "IPC TX SET_LOCK_MODE lockMode=$lockMode (cached=$cachedTargetLockMode)")
+                put("message", "IPC TX SET_LOCK_MODE lockMode=$lockMode (cached=$cachedTargetLockMode targetType=$cachedTargetType targetId=$cachedActiveTargetId)")
             }
-            val res = requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
-                putInt("target_lock_mode", lockMode)
-            }, 5000) ?: throw IllegalStateException("FTConnect 追尾モード変更タイムアウト")
-            val ok = res.getBoolean("working_mode_change_result", false)
-            val err = res.getString("error_message")
-            if (ok) {
-                cachedTargetLockMode = lockMode
-            } else if (!err.isNullOrEmpty()) {
-                throw IllegalStateException(err)
-            } else {
+            val ok = setLockModeRaw(lockMode)
+            if (!ok) {
                 throw IllegalStateException("FTConnect 追尾モード変更が拒否されました (lockMode=$lockMode)")
             }
             return@withLock JSONObject().apply {
-                put("ok", ok)
-                put("targetLockMode", lockMode)
+                put("ok", true)
+                put("targetLockMode", cachedTargetLockMode)
+                put("targetType", cachedTargetType)
+                put("activeTargetId", cachedActiveTargetId)
             }
         } finally {
             resumeMonitoringLocked()
@@ -1177,26 +1755,35 @@ class FtConnectTransport(
         stopActiveJoystickLocked()
         pauseMonitoringLocked()
         try {
-            val resolvedTargetId = if (activeTargetId > 0) activeTargetId else cachedActiveTargetId
+            val resolvedTargetId = if (targetType == 1) {
+                if (activeTargetId > 0) activeTargetId else cachedActiveTargetId
+            } else {
+                when {
+                    activeTargetId > 0 -> activeTargetId
+                    cachedActiveTargetId > 0 -> cachedActiveTargetId
+                    cachedPrismTargetId > 0 -> cachedPrismTargetId
+                    else -> 0
+                }
+            }
             var appliedTargetId = resolvedTargetId
             var effectiveLockMode = if (targetType == 1) 0 else (targetLockMode ?: cachedTargetLockMode)
             if (targetType == 1 && (cachedTargetLockMode != 0 || cachedTargetType != 1)) {
                 val lockRes = runCatching {
-                    requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
+                    requestRawIpc(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
                         putInt("target_lock_mode", 0)
                     }, 3500)
                 }.getOrNull()
-                if (lockRes?.getBoolean("working_mode_change_result", false) == true) {
+                if (readResultFlag(lockRes?.data, "working_mode_change_result", "lock_mode_result", "set_lock_mode_result", "result") == true) {
                     cachedTargetLockMode = 0
                 }
                 effectiveLockMode = 0
-                kotlinx.coroutines.delay(120)
+                kotlinx.coroutines.delay(100)
             }
 
             emitJsonEvent("ft_log") {
                 put(
                     "message",
-                    "IPC TX SET_SETTING_PARAM targetType=$targetType targetId=$resolvedTargetId useLaser=$useLaser guideLight=$guideLight lockMode=$effectiveLockMode"
+                    "IPC TX SET_SETTING_PARAM targetType=$targetType targetId=$resolvedTargetId prismId=$cachedPrismTargetId useLaser=$useLaser guideLight=$guideLight lockMode=$effectiveLockMode"
                 )
             }
 
@@ -1213,7 +1800,7 @@ class FtConnectTransport(
             var appliedTargetType = targetType
             var res = sendSettingParam(targetType, effectiveLockMode, resolvedTargetId)
                 ?: throw IllegalStateException("FTConnect ターゲット/レーザー設定タイムアウト")
-            var ok = res.getBoolean("set_parameter_result", false)
+            var ok = readResultFlag(res, "set_parameter_result", "result") ?: false
             var err = res.getString("error_message")
 
             emitJsonEvent("ft_log") {
@@ -1227,7 +1814,7 @@ class FtConnectTransport(
                     emitJsonEvent("ft_log") {
                         put("message", "IPC RX SET_SETTING_PARAM(DR targetId=0) ${summarizeBundle(drRetryRes)}")
                     }
-                    if (drRetryRes.getBoolean("set_parameter_result", false)) {
+                    if (readResultFlag(drRetryRes, "set_parameter_result", "result") == true) {
                         appliedTargetType = 1
                         appliedTargetId = 0
                         effectiveLockMode = 0
@@ -1243,21 +1830,21 @@ class FtConnectTransport(
             if (!ok && targetType == 2) {
                 if (effectiveLockMode != 0) {
                     val lockRes = runCatching {
-                        requestRaw(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
+                        requestRawIpc(MSG_SET_LOCK_MODE, MSG_SET_LOCK_MODE_RESPONSE, Bundle().apply {
                             putInt("target_lock_mode", 0)
                         }, 3000)
                     }.getOrNull()
-                    if (lockRes?.getBoolean("working_mode_change_result", false) == true) {
+                    if (readResultFlag(lockRes?.data, "working_mode_change_result", "lock_mode_result", "set_lock_mode_result", "result") == true) {
                         effectiveLockMode = 0
                         cachedTargetLockMode = 0
                     }
                     res = sendSettingParam(2, effectiveLockMode, resolvedTargetId) ?: res
-                    ok = res.getBoolean("set_parameter_result", false)
+                    ok = readResultFlag(res, "set_parameter_result", "result") ?: false
                     err = res.getString("error_message")
                 }
                 if (!ok) {
                     val fallbackRes = sendSettingParam(0, effectiveLockMode, resolvedTargetId)
-                    if (fallbackRes?.getBoolean("set_parameter_result", false) == true) {
+                    if (fallbackRes != null && readResultFlag(fallbackRes, "set_parameter_result", "result") == true) {
                         appliedTargetType = 0
                         ok = true
                         err = null
@@ -1268,9 +1855,15 @@ class FtConnectTransport(
             if (ok) {
                 cachedTargetType = appliedTargetType
                 cachedActiveTargetId = appliedTargetId
+                if (appliedTargetType != 1 && appliedTargetId > 0) {
+                    cachedPrismTargetId = appliedTargetId
+                }
                 cachedUseLaser = useLaser
                 cachedGuideLight = guideLight
                 cachedTargetLockMode = effectiveLockMode
+                if (appliedTargetType == 1 || effectiveLockMode == 0) {
+                    lastKnownPrismLocked = false
+                }
                 lastTargetSwitchAtMs = System.currentTimeMillis()
             } else {
                 throw IllegalStateException(
@@ -1281,6 +1874,7 @@ class FtConnectTransport(
                 put("ok", ok)
                 put("targetType", appliedTargetType)
                 put("activeTargetId", appliedTargetId)
+                put("prismTargetId", cachedPrismTargetId)
                 put("useLaser", useLaser)
                 put("guideLight", guideLight)
                 put("targetLockMode", cachedTargetLockMode)
@@ -1303,7 +1897,7 @@ class FtConnectTransport(
                     putBoolean("guide_light", enabled)
                 }, 4000)
             }.getOrNull()
-            val directOk = res?.getBoolean("guide_light_result", false) ?: false
+            val directOk = readResultFlag(res, "guide_light_result", "result") ?: false
             val directErr = res?.getString("error_message")
 
             if (directOk) {
@@ -1330,7 +1924,7 @@ class FtConnectTransport(
                 putBoolean("guide_light", enabled)
                 putInt("target_lock_mode", safeLockMode)
             }, 4500)
-            val paramOk = paramRes?.getBoolean("set_parameter_result", false) ?: false
+            val paramOk = readResultFlag(paramRes, "set_parameter_result", "result") ?: false
             val paramErr = paramRes?.getString("error_message")
             if (paramOk) {
                 cachedGuideLight = enabled
@@ -1389,6 +1983,9 @@ class FtConnectTransport(
         loggedFirstMonitoringBundle = false
         isTrackingSessionActive = false
         isTrackingRpcStarted = false
+        settingsLoadedFromService = false
+        lastKnownPrismLocked = null
+        lastLoggedAutoLockRaw = null
         joystickStartEpoch.incrementAndGet()
         joystickStopEpoch.incrementAndGet()
         isJoystickActive = false
@@ -1398,10 +1995,17 @@ class FtConnectTransport(
         isSearching = false
         isObserving = false
         observeEpoch.incrementAndGet()
+        searchEpoch.incrementAndGet()
+        observeChannel?.close()
+        observeChannel = null
+        searchStateChannel?.close()
+        searchStateChannel = null
+        monitoringLockWaiter?.cancel()
+        monitoringLockWaiter = null
         if (serviceBound && serviceMessenger != null) {
             if (wasConnected) {
-                runCatching { requestRaw(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 1000) }
-                runCatching { requestRaw(MSG_DISCONNECT_TRIMBLE_TS, MSG_DISCONNECT_TRIMBLE_TS_RESPONSE, null, 1500) }
+                runCatching { requestRawIpc(MSG_MONITORING_STOP, MSG_MONITORING_STOP_RESPONSE, null, 1000) }
+                runCatching { requestRawIpc(MSG_DISCONNECT_TRIMBLE_TS, MSG_DISCONNECT_TRIMBLE_TS_RESPONSE, null, 1500) }
             }
             runCatching { context.unbindService(serviceConnection) }
         }

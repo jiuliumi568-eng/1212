@@ -2,6 +2,8 @@ import React, {useEffect, useMemo, useRef, useState} from 'react';
 import {
   Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Download,
   Eye,
   EyeOff,
@@ -11,10 +13,8 @@ import {
   ImagePlus,
   Layers,
   LocateFixed,
-  Move,
   Navigation,
   Ruler,
-  SlidersHorizontal,
   Trash2,
   Undo2,
   Upload,
@@ -33,6 +33,7 @@ import {
   IconCadTsSlew,
   IconCenterStationColor,
   IconDemoMovePrism,
+  IconFitAllColor,
   IconGpsPinColor,
   IconMeasureCrosshair,
   IconMoveStationIllust,
@@ -253,6 +254,9 @@ interface SurveyPlanMapProps {
     color?: string;
   }>;
   previewPoint?: {x: number; y: number; label: string} | null;
+  totalPointCount?: number;
+  hiddenPointCount?: number;
+  onOpenPointVisibility?: () => void;
   className?: string;
 }
 
@@ -340,6 +344,9 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
   pickedPointBadges,
   previewLineSegments,
   previewPoint = null,
+  totalPointCount,
+  hiddenPointCount = 0,
+  onOpenPointVisibility,
   className = '',
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -517,7 +524,6 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
   const [selectedPtId, setSelectedPtId] = useState<string | null>(null);
   const [selectedLineId, setSelectedLineId] = useState<string | null>(null);
   const [mapControlsCollapsed, setMapControlsCollapsed] = useState(false);
-  const [showBgMapPicker, setShowBgMapPicker] = useState(false);
   const [internalShowPointLabels, setInternalShowPointLabels] = useState(true);
   const showPointLabels = onTogglePointLabels ? showPointLabelsProp : internalShowPointLabels;
   const handleTogglePointLabels = () => {
@@ -1088,9 +1094,6 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<SVGSVGElement>) => {
-    if (showBgMapPicker) {
-      setShowBgMapPicker(false);
-    }
     if (alignActive && mapOverlay && onUpdateMapOverlay) {
       const {sx, sy} = getSvgCoords(e.clientX, e.clientY);
       const oScr = worldToScreen(mapOverlay.centerX, mapOverlay.centerY);
@@ -1959,11 +1962,11 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
     extraObstacles.push(
       {x1: Math.max(0, viewWidth - 44), y1: 4, x2: viewWidth - 4, y2: 44, softPenalty: 30},
       {
-        x1: Math.max(0, viewWidth - 74),
-        y1: 46,
+        x1: Math.max(0, viewWidth - 92),
+        y1: Math.max(0, viewHeight - 135),
         x2: viewWidth,
-        y2: Math.min(viewHeight, 330),
-        softPenalty: 16,
+        y2: viewHeight,
+        softPenalty: 20,
       },
       {x1: 0, y1: Math.max(0, viewHeight - 30), x2: viewWidth, y2: viewHeight, softPenalty: 35}
     );
@@ -2053,9 +2056,9 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
             aria-label={`線色: ${preset.label}`}
             title={preset.label}
             style={{backgroundColor: preset.hex}}
-            className={`${compact ? 'w-5 h-5' : 'w-6 h-6'} rounded-md ${preset.swatchClass} border transition-transform ${
+            className={`${compact ? 'w-5 h-5' : 'w-6 h-6'} rounded-md ${preset.swatchClass} border ${
               selected
-                ? 'border-slate-950 ring-2 ring-slate-900 scale-110'
+                ? 'border-slate-950 ring-2 ring-slate-900 ring-offset-1'
                 : 'border-white/80 opacity-85 hover:opacity-100'
             }`}
           />
@@ -2136,180 +2139,306 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           : `rounded-lg ${className}`
       }`}
     >
-      {/* Top Single-Row Compact Map Toolbar */}
-      {!hideTopToolbar && (
-      <div className="flex items-center justify-between gap-1.5 px-2 py-1 border-b border-amber-200 bg-[#F6F5F0] overflow-x-auto shrink-0">
-        <div className="flex items-center gap-1 shrink-0">
-          {(gisKnownPointMode || !compactToolbar || onTurnToPoint) && (
-            <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-white border border-amber-200 shrink-0">
-              <button
-                type="button"
-                onClick={() => setInteractionMode('pan')}
-                className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
-                  interactionMode === 'pan' ? 'bg-[#FEF9C3] border border-[#EAB308] text-slate-950 font-extrabold' : 'text-slate-600'
-                }`}
-              >
-                <Move className="w-3.5 h-3.5" />
-                <span>移動</span>
-              </button>
-
-              {gisKnownPointMode && onPromoteGisFeature && (
+      {/* SVG Canvas (constant size; top menu & GIS drawer float inside so minimizing never shifts layout) */}
+      <div
+        ref={canvasWrapRef}
+        className="relative flex-1 min-h-[180px] bg-[#F6F5F0] touch-none select-none overflow-hidden"
+      >
+        {/* Consolidated Minimizable Top Map Menu + Layer Drawer */}
+        <div className="absolute top-0 left-0 right-0 z-30 pointer-events-none flex flex-col">
+          <div className="relative pointer-events-auto touch-auto select-text">
+            {mapControlsCollapsed ? (
+              <div className="flex items-center justify-between gap-2 px-2 py-1 border-b border-amber-200 bg-[#F6F5F0]/95 shadow-sm">
+                <div className="min-w-0 flex items-center gap-1.5 text-[11px] font-bold text-slate-700 truncate">
+                  <span className="truncate">{mapOption.label}</span>
+                  <span aria-hidden="true" className="text-slate-400">·</span>
+                  <span className="font-mono tabular-nums shrink-0">{points.length}点</span>
+                  {gpsEnabled && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-400">·</span>
+                      <span className="text-sky-700 font-extrabold shrink-0">GPS中</span>
+                    </>
+                  )}
+                  {interactionMode !== 'pan' && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-400">·</span>
+                      <button
+                        type="button"
+                        onClick={() => setInteractionMode('pan')}
+                        className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold shrink-0"
+                        title="移動モードへ戻る"
+                      >
+                        {interactionMode === 'add_known_point'
+                          ? 'GISから座標登録 ×'
+                          : interactionMode === 'turn_ts'
+                          ? 'TS旋回 ×'
+                          : '操作解除 ×'}
+                      </button>
+                    </>
+                  )}
+                </div>
                 <button
                   type="button"
-                  onClick={() =>
-                    setInteractionMode((m) =>
-                      m === 'add_known_point' ? 'pan' : 'add_known_point'
-                    )
-                  }
-                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
-                    interactionMode === 'add_known_point'
-                      ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold shadow-sm'
-                      : 'text-slate-700 hover:bg-amber-50'
-                  }`}
+                  onClick={() => setMapControlsCollapsed(false)}
+                  aria-label="図面メニューを開く"
+                  className="h-6 px-2 rounded-md bg-[#FACC15] hover:bg-[#EAB308] border border-[#CA8A04] text-slate-950 text-[10.5px] font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0"
                 >
-                  <LocateFixed className="w-3.5 h-3.5 text-[#B45309]" />
-                  <span>タップ既知点</span>
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                  <span>メニュー</span>
                 </button>
-              )}
+              </div>
+            ) : (
+              <div className="px-2 py-1 border-b border-amber-200 bg-[#F6F5F0]/95 shadow-sm">
+                <div className="flex flex-wrap items-center gap-1">
+                  {!hideTopToolbar && gisKnownPointMode && onPromoteGisFeature && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setInteractionMode((m) =>
+                          m === 'add_known_point' ? 'pan' : 'add_known_point'
+                        )
+                      }
+                      className={`h-7 px-2 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                        interactionMode === 'add_known_point'
+                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
+                          : 'bg-white border-amber-300 text-slate-800 hover:bg-[#FEF9C3]'
+                      }`}
+                    >
+                      <LocateFixed className="w-3.5 h-3.5 text-[#B45309] shrink-0" />
+                      <span>GISから座標登録</span>
+                    </button>
+                  )}
 
-              {!gisKnownPointMode && onTurnToPoint && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setInteractionMode((m) => (m === 'turn_ts' ? 'pan' : 'turn_ts'))
-                  }
-                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
-                    interactionMode === 'turn_ts'
-                      ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold shadow-sm'
-                      : 'text-slate-700 hover:bg-amber-50'
-                  }`}
-                >
-                  <IconCadTsSlew className="w-4 h-4 shrink-0" />
-                  <span>TS旋回</span>
-                </button>
-              )}
+                  {!hideTopToolbar &&
+                    !gisKnownPointMode &&
+                    (onTurnToPoint || (!compactToolbar && (showLineDrawTool || isSimulator))) && (
+                      <div className="flex items-center gap-1 shrink-0">
+                        {onTurnToPoint && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setInteractionMode((m) => (m === 'turn_ts' ? 'pan' : 'turn_ts'))
+                            }
+                            className={`h-7 px-2 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
+                              interactionMode === 'turn_ts'
+                                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-xs'
+                                : 'bg-white border-amber-300 text-slate-700 hover:bg-amber-50'
+                            }`}
+                          >
+                            <IconCadTsSlew className="w-3.5 h-3.5 shrink-0" />
+                            <span>TS旋回</span>
+                          </button>
+                        )}
 
-              {!gisKnownPointMode && !compactToolbar && showLineDrawTool && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setInteractionMode('draw_line');
-                    setDraftLineIds([]);
-                  }}
-                  className={`min-h-[28px] px-2 rounded text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
-                    interactionMode === 'draw_line'
-                      ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  <GitCommitHorizontal className="w-3.5 h-3.5" />
-                  <span>結線</span>
-                </button>
-              )}
+                        {!compactToolbar && showLineDrawTool && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (interactionMode === 'draw_line') {
+                                setDraftLineIds([]);
+                                setInteractionMode('pan');
+                              } else {
+                                setInteractionMode('draw_line');
+                                setDraftLineIds([]);
+                              }
+                            }}
+                            className={`h-7 px-2 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
+                              interactionMode === 'draw_line'
+                                ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                                : 'bg-white border-amber-300 text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <GitCommitHorizontal className="w-3.5 h-3.5 shrink-0" />
+                            <span>結線</span>
+                          </button>
+                        )}
 
-              {!gisKnownPointMode && !compactToolbar && isSimulator && (
-                <button
-                  type="button"
-                  onClick={() => setInteractionMode('move_prism')}
-                  className={`min-h-[28px] px-2 rounded text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
-                    interactionMode === 'move_prism'
-                      ? 'bg-amber-600 text-white'
-                      : 'text-slate-600'
-                  }`}
-                >
-                  <LocateFixed className="w-3.5 h-3.5" />
-                  <span>プリズム</span>
-                </button>
-              )}
-            </div>
-          )}
+                        {!compactToolbar && isSimulator && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setInteractionMode((m) => (m === 'move_prism' ? 'pan' : 'move_prism'))
+                            }
+                            className={`h-7 px-2 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
+                              interactionMode === 'move_prism'
+                                ? 'bg-amber-600 border-amber-700 text-white'
+                                : 'bg-white border-amber-300 text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <LocateFixed className="w-3.5 h-3.5 shrink-0" />
+                            <span>プリズム</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
 
-          {/* Background Map Selector */}
-          {onChangeBackgroundMap && (
-            <select
-              aria-label="背景地図の種類"
-              value={backgroundMap}
-              onChange={(e) => onChangeBackgroundMap(e.target.value as BackgroundMapType)}
-              className="h-7 px-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-800 shrink-0"
+                  {/* View Navigation (Fit All / Station / Labels) */}
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={fitAll}
+                      title="全体表示"
+                      className="h-7 px-1.5 rounded-md border border-amber-300 bg-white hover:bg-[#FEF9C3] text-[11px] font-bold text-slate-800 flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <IconFitAllColor className="w-3.5 h-3.5 shrink-0" />
+                      <span>全体</span>
+                    </button>
+                    {!planeTableOnly && !gisKnownPointMode && (
+                      <button
+                        type="button"
+                        onClick={centerOnStation}
+                        title="現在の器械点へズーム"
+                        className="h-7 px-1.5 rounded-md border border-amber-300 bg-white hover:bg-[#FEF9C3] text-[11px] font-bold text-slate-800 flex items-center gap-1 whitespace-nowrap shrink-0"
+                      >
+                        <IconCenterStationColor className="w-3.5 h-3.5 shrink-0" />
+                        <span>器械点</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleTogglePointLabels}
+                      title={showPointLabels ? '点名を非表示にする' : '点名を表示する'}
+                      aria-label="点名表示切替"
+                      aria-pressed={showPointLabels}
+                      className={`h-7 px-1.5 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                        showPointLabels
+                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                          : 'bg-white border-amber-300 text-slate-600 hover:bg-[#FEF9C3]'
+                      }`}
+                    >
+                      {showPointLabels ? (
+                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                      )}
+                      <span>点名</span>
+                    </button>
+                  </div>
+
+                  {/* Background Map Selector */}
+                  {onChangeBackgroundMap && (
+                    <select
+                      aria-label="背景地図の種類"
+                      value={backgroundMap}
+                      onChange={(e) => onChangeBackgroundMap(e.target.value as BackgroundMapType)}
+                      className="h-7 px-1.5 rounded-md border border-slate-300 bg-white text-[11px] font-bold text-slate-800 max-w-[122px] shrink-0"
+                    >
+                      {BACKGROUND_MAP_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {/* Quick Jump to Point */}
+                  {!hideTopToolbar && points.length > 0 && (
+                    <select
+                      aria-label="座標点へジャンプ"
+                      value=""
+                      onChange={(e) => {
+                        const pt = points.find((p) => p.id === e.target.value);
+                        if (pt) jumpToPoint(pt);
+                      }}
+                      className="h-7 max-w-[92px] px-1.5 rounded-md border border-slate-300 bg-white text-[11px] font-bold text-slate-700 shrink-0"
+                    >
+                      <option value="">座標へ…</option>
+                      {points.slice(0, 100).map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {!hideTopToolbar && onOpenPointVisibility && (
+                    <button
+                      type="button"
+                      onClick={onOpenPointVisibility}
+                      title="図面・一覧に表示する座標点（接頭辞指定など）を選択"
+                      className={`h-7 px-1.5 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                        hiddenPointCount > 0
+                          ? 'bg-amber-100 border-[#CA8A04] text-[#92400E]'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      {hiddenPointCount > 0 ? (
+                        <EyeOff className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Eye className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>
+                        表示点 {points.length}
+                        {typeof totalPointCount === 'number' && totalPointCount !== points.length
+                          ? `/${totalPointCount}`
+                          : ''}
+                      </span>
+                    </button>
+                  )}
+
+                  {!hideTopToolbar && showLayerTools && (
+                    <button
+                      type="button"
+                      onClick={() => setShowLayerPanel((v) => !v)}
+                      className={`h-7 px-1.5 rounded-md border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0 ${
+                        showLayerPanel || mapOverlay?.visible || gisLayers.length > 0
+                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                          : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Layers className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        {gisKnownPointMode ? 'GISレイヤ' : 'GIS/図面'}
+                        {gisLayers.length > 0 ? `(${gisLayers.length})` : ''}
+                      </span>
+                    </button>
+                  )}
+
+                  {!hideTopToolbar && showLayerTools && !gisKnownPointMode && onOpenCamera && (
+                    <button
+                      type="button"
+                      onClick={onOpenCamera}
+                      className="h-7 px-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Camera className="w-3.5 h-3.5 shrink-0" />
+                      <span>カメラ</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMapControlsCollapsed(true);
+                      setShowLayerPanel(false);
+                    }}
+                    aria-label="図面メニューを最小化"
+                    title="図面メニューを最小化"
+                    className="ml-auto h-7 px-2 rounded-md border border-amber-300 bg-white hover:bg-amber-50 text-slate-700 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap shrink-0"
+                  >
+                    <ChevronUp className="w-3.5 h-3.5 shrink-0" />
+                    <span>最小化</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* LAYERS & GIS Overlay Drawer */}
+            {showLayerTools && showLayerPanel && (
+              <div className="absolute top-full left-0 right-0 z-40 px-3 py-2 bg-amber-50/98 border-b border-amber-200 text-xs space-y-2.5 max-h-[46vh] overflow-y-auto shadow-xl">
+          <div className="flex items-center justify-between gap-2 pb-1 border-b border-amber-200">
+            <span className="text-[11px] font-extrabold text-[#92400E] flex items-center gap-1">
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>GISレイヤ・背景キャッシュ・図面重ね合わせ</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowLayerPanel(false)}
+              className="h-6 px-2 rounded-md bg-white border border-amber-300 text-slate-700 text-[10.5px] font-bold flex items-center gap-1 shrink-0"
             >
-              {BACKGROUND_MAP_OPTIONS.map((opt) => (
-                <option key={opt.id} value={opt.id}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          )}
-
-          {/* Quick Jump to Point */}
-          {points.length > 0 && (
-            <select
-              aria-label="座標点へジャンプ"
-              value=""
-              onChange={(e) => {
-                const pt = points.find((p) => p.id === e.target.value);
-                if (pt) jumpToPoint(pt);
-              }}
-              className="h-7 max-w-[100px] px-1.5 rounded-lg border border-slate-300 bg-white text-[11px] font-bold text-slate-700 shrink-0"
-            >
-              <option value="">座標へ…</option>
-              {points.slice(0, 100).map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-
-        <div className="flex items-center gap-1 shrink-0">
-          {showLayerTools && (
-            <>
-              <button
-                type="button"
-                onClick={handleToggleGps}
-                className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
-                  gpsEnabled
-                    ? 'bg-sky-600 border-sky-700 text-white'
-                    : 'bg-white border-slate-300 text-slate-700'
-                }`}
-              >
-                <Navigation className="w-3.5 h-3.5" />
-                <span>{gpsEnabled ? 'GPS中' : '現在地'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowLayerPanel((v) => !v)}
-                className={`min-h-[28px] px-2 rounded-lg border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap ${
-                  showLayerPanel || mapOverlay?.visible || gisLayers.length > 0
-                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
-                    : 'bg-white border-slate-300 text-slate-700'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                <span>
-                  {gisKnownPointMode ? 'GISレイヤ' : 'GIS/図面'}
-                  {gisLayers.length > 0 ? `(${gisLayers.length})` : ''}
-                </span>
-              </button>
-              {!gisKnownPointMode && onOpenCamera && (
-                <button
-                  type="button"
-                  onClick={onOpenCamera}
-                  className="min-h-[28px] px-2 rounded-lg border border-slate-300 bg-white text-slate-700 text-[11px] font-bold flex items-center gap-1 whitespace-nowrap"
-                >
-                  <Camera className="w-3.5 h-3.5" />
-                  <span>カメラ</span>
-                </button>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-      )}
-
-      {/* LAYERS & GIS Overlay Drawer */}
-      {showLayerTools && showLayerPanel && (
-        <div className="px-3 py-2.5 bg-amber-50 border-b border-amber-200 text-xs space-y-2.5 max-h-[46vh] overflow-y-auto">
+              <X className="w-3 h-3" />
+              <span>閉じる</span>
+            </button>
+          </div>
           <input
             ref={overlayFileRef}
             type="file"
@@ -2899,20 +3028,17 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
               ))}
             </div>
           )}
+              </div>
+            )}
+          </div>
         </div>
-      )}
 
-      {/* SVG Canvas */}
-      <div
-        ref={canvasWrapRef}
-        className="relative flex-1 min-h-[180px] bg-[#F6F5F0] touch-none select-none overflow-hidden"
-      >
         {/* Floating Draw Line Toolbar (inside canvas so canvas height never shifts) */}
         {interactionMode === 'draw_line' && (
           <div
             className={`absolute ${
               hideFloatingCadButton ? 'left-2.5' : 'left-13'
-            } right-14 top-2.5 z-30 pointer-events-none`}
+            } right-14 top-11 z-30 pointer-events-none`}
           >
             <div className="pointer-events-auto px-2.5 py-1.5 rounded-xl bg-amber-50/95 border border-amber-300 shadow-lg flex flex-wrap items-center justify-between gap-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -2979,7 +3105,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           <div
             className={`absolute ${
               hideFloatingCadButton ? 'left-2.5' : 'left-13'
-            } right-14 top-2.5 z-30 pointer-events-none`}
+            } right-14 top-11 z-30 pointer-events-none`}
           >
             <div className="pointer-events-auto px-2.5 py-1.5 rounded-xl bg-amber-50/95 border border-amber-300 shadow-lg flex flex-wrap items-center justify-between gap-1.5 text-xs">
               <div className="flex flex-wrap items-center gap-1.5">
@@ -4330,7 +4456,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           })()}
 
           {/* North Arrow */}
-          <g transform={`translate(${Math.max(36, viewWidth - 24)}, 24)`}>
+          <g transform={`translate(${Math.max(36, viewWidth - 24)}, 56)`}>
             <circle r="15" fill="rgba(255,255,255,0.92)" stroke="#CBD5E1" strokeWidth="1.2" />
             <polygon points="0,-10 4,3 0,0 -4,3" fill="#CA8A04" />
             <text x="0" y="11" textAnchor="middle" fontSize="8.5" fontWeight="700" fill="#475569">
@@ -4392,13 +4518,13 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
         </svg>
 
         {pickModeLabel && (
-          <div className="absolute left-2 top-2 z-20 max-w-[calc(100%-64px)] px-3 py-1.5 rounded-xl bg-slate-900/90 text-[#FEF08A] border border-[#EAB308] shadow-lg text-[11px] font-extrabold pointer-events-none truncate">
+          <div className="absolute left-2 top-11 z-20 max-w-[calc(100%-64px)] px-3 py-1.5 rounded-xl bg-slate-900/90 text-[#FEF08A] border border-[#EAB308] shadow-lg text-[11px] font-extrabold pointer-events-none truncate">
             {pickModeLabel}
           </div>
         )}
 
         {!isOnline && backgroundMap !== 'grid' && (
-          <div className="absolute right-2 top-2 z-20 px-2 py-1 rounded-lg bg-amber-100/95 border border-amber-400 text-amber-950 text-[10.5px] font-extrabold flex items-center gap-1 shadow-sm pointer-events-none">
+          <div className="absolute right-11 top-11 z-20 px-2 py-0.5 rounded-lg bg-amber-100/95 border border-amber-400 text-amber-950 text-[10.5px] font-extrabold flex items-center gap-1 shadow-sm pointer-events-none">
             <WifiOff className="w-3 h-3 text-amber-700 shrink-0" />
             <span>オフライン (保存済地図を表示)</span>
           </div>
@@ -4406,12 +4532,12 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
 
         {/* FIELD-POCKET Floating Left [≡] Expandable 3x3 CAD Tool Grid Menu (基本操作-93, 102, 108, 112, 116) */}
         {!gisKnownPointMode && cadPalette && !hideFloatingCadButton && (
-          <div className="absolute left-2 top-3 z-20 flex flex-col items-start gap-1.5">
+          <div className="absolute left-2 top-11 z-20 flex flex-col items-start gap-1.5">
             <button
               type="button"
               onClick={() => setCadDrawerOpen((v) => !v)}
               aria-label="CADツールメニュー"
-              className="w-11 h-11 rounded-2xl bg-white/95 border-2 border-[#EAB308] text-slate-900 shadow-lg flex items-center justify-center hover:bg-[#FEF9C3] active:scale-95 transition-transform"
+              className="w-11 h-11 rounded-2xl bg-white/95 border-2 border-[#EAB308] text-slate-900 shadow-lg flex items-center justify-center hover:bg-[#FEF9C3]"
             >
               {cadDrawerOpen ? <X className="w-5 h-5" /> : <IconViewMenu className="w-6 h-6" />}
             </button>
@@ -4710,7 +4836,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           <div
             className={`absolute ${
               hideFloatingCadButton ? 'left-2.5' : 'left-13'
-            } right-14 top-3 z-30 flex flex-wrap items-center gap-1.5 pointer-events-none`}
+            } right-14 top-11 z-30 flex flex-wrap items-center gap-1.5 pointer-events-none`}
           >
             <select
               aria-label="構造物種別"
@@ -4742,7 +4868,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           <div
             className={`absolute ${
               hideFloatingCadButton ? 'left-2.5' : 'left-13'
-            } right-14 top-3 z-30 flex flex-wrap items-center gap-1.5 pointer-events-none`}
+            } right-14 top-11 z-30 flex flex-wrap items-center gap-1.5 pointer-events-none`}
           >
             <button
               type="button"
@@ -4786,7 +4912,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           <div
             className={`absolute ${
               hideFloatingCadButton ? 'left-2.5' : 'left-13'
-            } right-14 top-3 z-20 flex flex-wrap items-center gap-1.5 pointer-events-none`}
+            } right-14 top-11 z-20 flex flex-wrap items-center gap-1.5 pointer-events-none`}
           >
             <div className="pointer-events-auto h-10 px-3 rounded-xl bg-white/95 text-slate-900 border border-slate-300 shadow-lg flex items-center gap-1.5 text-xs font-extrabold whitespace-nowrap max-w-[165px]">
               <span className="truncate">{cadObsModeLabel ?? cadObsMode}</span>
@@ -4858,7 +4984,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           <div
             className={`absolute ${
               hideFloatingCadButton ? 'left-2.5' : 'left-13'
-            } right-14 top-3 z-20 flex justify-start sm:justify-center pointer-events-none`}
+            } right-14 top-11 z-20 flex justify-start sm:justify-center pointer-events-none`}
           >
             <div className="pointer-events-auto h-10 px-3 rounded-xl bg-white/95 text-slate-900 border border-slate-300 shadow-lg flex items-center gap-2 text-xs font-bold whitespace-nowrap max-w-full">
               <span className="truncate">
@@ -4869,7 +4995,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
                   : interactionMode === 'add_point'
                   ? '図面をタップして点作成'
                   : interactionMode === 'add_known_point'
-                  ? '地図・GISをタップして既知点を登録'
+                  ? 'GISから座標登録: 地図・GISをタップ'
                   : interactionMode === 'parallel_line'
                   ? '基準となる結線をタップ'
                   : interactionMode === 'delete_item'
@@ -4895,7 +5021,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
         {slewFeedback && (
           <div
             className={`absolute left-1/2 -translate-x-1/2 z-20 px-3 py-1 rounded-full bg-[#FEF08A]/95 text-slate-950 border border-[#CA8A04] shadow-lg text-[11px] font-mono font-bold whitespace-nowrap pointer-events-none ${
-              interactionMode !== 'pan' && interactionMode !== 'draw_line' ? 'top-14' : 'top-2'
+              interactionMode !== 'pan' && interactionMode !== 'draw_line' ? 'top-22' : 'top-11'
             }`}
           >
             {slewFeedback}
@@ -4904,7 +5030,7 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
 
         {/* Smartphone GPS Live Readout & Quick Actions Bar */}
         {gpsEnabled && (
-          <div className="absolute left-2 right-14 bottom-8 z-20 flex flex-col gap-1 pointer-events-none">
+          <div className="absolute left-2 right-22 bottom-7 z-20 flex flex-col gap-1 pointer-events-none">
             {gpsLocating && !gpsState && !gpsError && (
               <div className="pointer-events-auto self-start rounded-xl bg-sky-700/95 text-white px-3 py-1.5 shadow-lg text-[11px] font-bold flex flex-wrap items-center gap-2">
                 <Navigation className="w-3.5 h-3.5 animate-pulse" />
@@ -5068,160 +5194,43 @@ export const SurveyPlanMap: React.FC<SurveyPlanMapProps> = ({
           </div>
         )}
 
-        {/* Floating Zoom / Station / GPS / BgMap / Labels Controls */}
-        <div className="absolute right-2 top-11 sm:top-12 z-20 max-h-[calc(100%-52px)] flex flex-col items-end gap-1">
+        {/* Persistent Bottom-Right Zoom In/Out & Current Location Controls */}
+        <div
+          className={`absolute right-2 z-10 flex flex-col items-end gap-1 ${
+            stakeTargetPt && curPrismWorld ? 'bottom-15' : 'bottom-7'
+          }`}
+        >
           <button
             type="button"
-            onClick={() =>
-              setMapControlsCollapsed((v) => {
-                const next = !v;
-                if (next) setShowBgMapPicker(false);
-                return next;
-              })
-            }
-            aria-label={mapControlsCollapsed ? '地図操作ボタンを表示' : '地図操作ボタンを隠す'}
-            title={mapControlsCollapsed ? '地図操作ボタンを表示' : '地図操作ボタンを隠す'}
-            className={`h-7 px-2 rounded-xl border shadow-sm text-[10.5px] font-extrabold flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors ${
-              mapControlsCollapsed
+            onClick={() => setPixelsPerMeter((p) => Math.min(120, p * 1.4))}
+            aria-label="拡大"
+            title="拡大"
+            className="w-8 h-8 flex items-center justify-center rounded-lg border border-amber-300 bg-white/95 text-slate-900 shadow-md hover:bg-[#FEF9C3] shrink-0"
+          >
+            <IconZoomInColor className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setPixelsPerMeter((p) => Math.max(0.001, p * 0.72))}
+            aria-label="縮小"
+            title="縮小"
+            className="w-8 h-8 flex items-center justify-center rounded-lg border border-amber-300 bg-white/95 text-slate-900 shadow-md hover:bg-[#FEF9C3] shrink-0"
+          >
+            <IconZoomOutColor className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={handleToggleGps}
+            title={gpsEnabled ? 'GPS現在地表示を消す' : 'スマホGPSの現在地へ移動'}
+            className={`h-8 w-[74px] px-2 rounded-lg border shadow-md text-[11px] font-bold flex items-center justify-center gap-1 whitespace-nowrap shrink-0 ${
+              gpsEnabled
                 ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
-                : 'bg-white/95 hover:bg-slate-100 border-amber-300 text-slate-700'
+                : 'bg-white/95 border-amber-300 text-slate-900 hover:bg-[#FEF9C3]'
             }`}
           >
-            {mapControlsCollapsed ? (
-              <>
-                <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-                <span>表示</span>
-              </>
-            ) : (
-              <>
-                <X className="w-3.5 h-3.5 shrink-0" />
-                <span>隠す</span>
-              </>
-            )}
+            <IconGpsPinColor className="w-4 h-4 shrink-0" />
+            <span>{gpsEnabled ? 'GPS中' : '現在地'}</span>
           </button>
-
-          {!mapControlsCollapsed && (
-            <div className="overflow-y-auto overscroll-contain flex flex-col items-end gap-1 sm:gap-1.5 pr-0.5 pb-0.5">
-              <button
-                type="button"
-                onClick={() => setPixelsPerMeter((p) => Math.min(120, p * 1.4))}
-                aria-label="拡大"
-                className="w-10 h-9 sm:w-11 sm:h-11 flex items-center justify-center rounded-xl sm:rounded-2xl border-2 border-amber-300 bg-white/95 shadow-md text-slate-900 hover:bg-[#FEF9C3] active:scale-95 transition-transform shrink-0"
-              >
-                <IconZoomInColor className="w-5 h-5 sm:w-6 sm:h-6" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setPixelsPerMeter((p) => Math.max(0.001, p * 0.72))}
-                aria-label="縮小"
-                className="w-10 h-9 sm:w-11 sm:h-11 flex items-center justify-center rounded-xl sm:rounded-2xl border-2 border-amber-300 bg-white/95 shadow-md text-slate-900 hover:bg-[#FEF9C3] active:scale-95 transition-transform shrink-0"
-              >
-                <IconZoomOutColor className="w-5 h-5 sm:w-6 sm:h-6" />
-              </button>
-              <button
-                type="button"
-                onClick={handleToggleGps}
-                title={gpsEnabled ? 'GPS現在地表示を消す' : 'スマホGPSの現在地へ移動'}
-                className={`min-h-[34px] sm:min-h-[40px] px-2 sm:px-2.5 rounded-xl sm:rounded-2xl border-2 shadow-md text-[10.5px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition-transform shrink-0 ${
-                  gpsEnabled
-                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
-                    : 'bg-white/95 border-amber-300 text-slate-900 hover:bg-[#FEF9C3]'
-                }`}
-              >
-                <IconGpsPinColor className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                <span>{gpsEnabled ? 'GPS消す' : '現在地'}</span>
-              </button>
-              {!planeTableOnly && !gisKnownPointMode && (
-                <button
-                  type="button"
-                  onClick={centerOnStation}
-                  title="現在の器械点へズーム"
-                  className="min-h-[34px] sm:min-h-[40px] px-2 sm:px-2.5 rounded-xl sm:rounded-2xl border-2 border-amber-300 bg-white/95 hover:bg-[#FEF9C3] shadow-md text-[10.5px] sm:text-[11px] font-extrabold text-slate-900 flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition-transform shrink-0"
-                >
-                  <IconCenterStationColor className="w-4 h-4 sm:w-5 sm:h-5 shrink-0" />
-                  <span>器械点</span>
-                </button>
-              )}
-              {onChangeBackgroundMap && (
-                <button
-                  type="button"
-                  onClick={() => setShowBgMapPicker((v) => !v)}
-                  title={`背景地図を切替 (現在: ${mapOption.label})`}
-                  aria-label="背景地図を切替"
-                  aria-expanded={showBgMapPicker}
-                  className={`min-h-[34px] sm:min-h-[40px] px-2 sm:px-2.5 rounded-xl sm:rounded-2xl border-2 shadow-md text-[10.5px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition-transform shrink-0 ${
-                    showBgMapPicker || backgroundMap !== 'grid'
-                      ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
-                      : 'bg-white/95 border-amber-300 text-slate-900 hover:bg-[#FEF9C3]'
-                  }`}
-                >
-                  <Layers className="w-4 h-4 shrink-0" />
-                  <span>背景地図</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleTogglePointLabels}
-                title={showPointLabels ? '点名を非表示にする' : '点名を表示する'}
-                aria-label="点名表示切替"
-                aria-pressed={showPointLabels}
-                className={`min-h-[34px] sm:min-h-[40px] px-2 sm:px-2.5 rounded-xl sm:rounded-2xl border-2 shadow-md text-[10.5px] sm:text-[11px] font-extrabold flex items-center justify-center gap-1 whitespace-nowrap active:scale-95 transition-transform shrink-0 ${
-                  showPointLabels
-                    ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
-                    : 'bg-white/95 border-amber-300 text-slate-700 hover:bg-[#FEF9C3]'
-                }`}
-              >
-                {showPointLabels ? (
-                  <Eye className="w-4 h-4 shrink-0" />
-                ) : (
-                  <EyeOff className="w-4 h-4 text-slate-500 shrink-0" />
-                )}
-                <span>{showPointLabels ? '点名 ON' : '点名 OFF'}</span>
-              </button>
-            </div>
-          )}
-
-          {!mapControlsCollapsed && showBgMapPicker && onChangeBackgroundMap && (
-            <div className="absolute right-[calc(100%+6px)] top-0 max-h-full overflow-y-auto w-44 rounded-2xl bg-white/95 border-2 border-[#EAB308] shadow-2xl p-1.5 z-30">
-              <div className="px-2 py-1 flex items-center justify-between border-b border-amber-100 mb-1">
-                <span className="text-[11px] font-extrabold text-slate-800 flex items-center gap-1 whitespace-nowrap">
-                  <Globe className="w-3.5 h-3.5 text-[#CA8A04] shrink-0" />
-                  <span>背景地図</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setShowBgMapPicker(false)}
-                  aria-label="背景地図メニューを閉じる"
-                  className="w-5 h-5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center shrink-0"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <div className="flex flex-col gap-0.5">
-                {BACKGROUND_MAP_OPTIONS.map((opt) => {
-                  const active = backgroundMap === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        onChangeBackgroundMap(opt.id);
-                        setShowBgMapPicker(false);
-                      }}
-                      className={`w-full min-h-[34px] px-2.5 py-1 rounded-xl text-left text-[11px] font-bold flex items-center justify-between gap-1.5 transition-colors whitespace-nowrap ${
-                        active
-                          ? 'bg-[#FACC15] text-slate-950 font-extrabold border border-[#CA8A04]'
-                          : 'text-slate-800 hover:bg-[#FEF9C3]/70'
-                      }`}
-                    >
-                      <span className="truncate">{opt.label}</span>
-                      {active && <Check className="w-3.5 h-3.5 shrink-0 text-slate-950" />}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
         </div>
 
         {effectiveExpanded && quickAction && (!selectedPt || hidePointPopup) && (

@@ -701,10 +701,10 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
               key={t.id}
               type="button"
               onClick={() => setViewTab(t.id)}
-              className={`min-h-[44px] sm:min-h-[38px] px-1 rounded-xl text-[11px] sm:text-xs font-extrabold whitespace-nowrap flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-colors ${
+              className={`min-h-[44px] sm:min-h-[38px] px-1 rounded-xl border text-[11px] sm:text-xs font-extrabold whitespace-nowrap flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-colors ${
                 viewTab === t.id
-                  ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 shadow-2xs'
-                  : 'text-slate-700 hover:bg-[#FEF9C3]/60'
+                  ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 shadow-2xs'
+                  : 'border-transparent text-slate-700 hover:bg-[#FEF9C3]/60'
               }`}
             >
               {t.icon}
@@ -732,35 +732,36 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
         </div>
       )}
 
-      {(slewNotice || telemetry.lastWarning) && (
-        <div
-          className={`border-b px-3 py-1.5 text-xs font-mono font-bold flex items-center justify-between gap-2 shrink-0 ${
-            (slewNotice ? slewNoticeIsError : true)
-              ? 'bg-red-50 border-red-300 text-red-700'
-              : 'bg-[#FEF9C3] border-[#EAB308] text-[#92400E]'
-          }`}
-        >
-          <span className="min-w-0 break-words">{slewNotice ?? telemetry.lastWarning}</span>
-          {slewNotice && (
-            <button
-              type="button"
-              onClick={() => {
-                setSlewNotice(null);
-                setSlewNoticeIsError(false);
-              }}
-              className={`w-7 h-7 rounded-lg bg-white border font-bold flex items-center justify-center shrink-0 ${
-                slewNoticeIsError
-                  ? 'border-red-300 text-red-700'
-                  : 'border-amber-300 text-[#B45309]'
-              }`}
-            >
-              ×
-            </button>
-          )}
-        </div>
-      )}
-
       {/* Main Active Content Area */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {(slewNotice || telemetry.lastWarning) && (
+          <div
+            className={`absolute top-1.5 left-2 right-2 z-20 rounded-xl border px-3 py-1.5 text-xs font-mono font-bold flex items-center justify-between gap-2 shadow-md ${
+              (slewNotice ? slewNoticeIsError : true)
+                ? 'bg-red-50 border-red-300 text-red-700'
+                : 'bg-[#FEF9C3] border-[#EAB308] text-[#92400E]'
+            }`}
+          >
+            <span className="min-w-0 break-words">{slewNotice ?? telemetry.lastWarning}</span>
+            {slewNotice && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSlewNotice(null);
+                  setSlewNoticeIsError(false);
+                }}
+                className={`w-7 h-7 rounded-lg bg-white border font-bold flex items-center justify-center shrink-0 ${
+                  slewNoticeIsError
+                    ? 'border-red-300 text-red-700'
+                    : 'border-amber-300 text-[#B45309]'
+                }`}
+              >
+                ×
+              </button>
+            )}
+          </div>
+        )}
+
       {viewTab === 'list' ? (
         stakeSection === 'route' ? (
           /* 路線・路線測点 Builder & Picker */
@@ -785,10 +786,10 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                           intervalM: m,
                         });
                       }}
-                      className={`min-h-[34px] px-2.5 rounded-lg font-mono font-bold ${
+                      className={`min-h-[34px] px-2.5 rounded-lg border font-mono font-bold ${
                         routeIntervalM === m
-                          ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold'
-                          : 'bg-slate-100 border border-slate-300 text-slate-700'
+                          ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
+                          : 'bg-slate-100 border-slate-300 text-slate-700'
                       }`}
                     >
                       {m}m
@@ -907,7 +908,7 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
                   onClick={() => setRangeRadiusM(r)}
                   className={`min-h-[34px] px-2.5 rounded-xl text-xs font-mono font-bold border-2 shrink-0 ${
                     rangeRadiusM === r
-                      ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950 font-extrabold'
+                      ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950'
                       : 'bg-white border-amber-200 text-slate-700 hover:bg-[#FEF9C3]/50'
                   }`}
                 >
@@ -1148,8 +1149,8 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
             <button
               type="button"
               onClick={() => setGuideTab('lr')}
-              className={`min-h-[42px] rounded-xl text-xs font-extrabold ${
-                guideTab === 'lr' ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950' : 'text-slate-600 hover:bg-[#FEF9C3]/50'
+              className={`min-h-[42px] rounded-xl border text-xs font-extrabold ${
+                guideTab === 'lr' ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950' : 'border-transparent text-slate-600 hover:bg-[#FEF9C3]/50'
               }`}
             >
               左右・前後
@@ -1157,8 +1158,8 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
             <button
               type="button"
               onClick={() => setGuideTab('angle')}
-              className={`min-h-[42px] rounded-xl text-xs font-extrabold ${
-                guideTab === 'angle' ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950' : 'text-slate-600 hover:bg-[#FEF9C3]/50'
+              className={`min-h-[42px] rounded-xl border text-xs font-extrabold ${
+                guideTab === 'angle' ? 'bg-[#FACC15] border-[#CA8A04] text-slate-950' : 'border-transparent text-slate-600 hover:bg-[#FEF9C3]/50'
               }`}
             >
               角度・水平距離
@@ -1234,6 +1235,7 @@ export const StakeoutPanel: React.FC<StakeoutPanelProps> = ({
           </button>
         </div>
       )}
+      </div>
 
       {isContinuous && (
         <div className="bg-[#FEF9C3] border-t border-[#EAB308] px-3 py-1 flex items-center justify-between text-[11px] font-bold text-amber-950 shrink-0">

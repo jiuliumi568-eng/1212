@@ -558,7 +558,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
               onGoHome();
             }}
             aria-label="ホーム（機能一覧）へ戻る"
-            className="w-11 h-11 rounded-full bg-[#4B5563] hover:bg-[#6B7280] active:scale-95 text-white flex items-center justify-center shadow"
+            className="w-11 h-11 rounded-full bg-[#4B5563] hover:bg-[#6B7280] text-white flex items-center justify-center shadow"
           >
             <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current" aria-hidden="true">
               <circle cx="6" cy="6" r="1.8" />
@@ -615,7 +615,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                 <button
                   type="button"
                   onClick={openConnectModal}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors ${
                     connectionMode !== 'simulator' && connectionState === 'connected'
                       ? 'bg-emerald-600 text-white'
                       : 'bg-[#0E9AA7] text-white'
@@ -631,7 +631,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onSetTrackingMode('AUTOLOCK');
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors ${
                     isAutoLock ? 'bg-[#FACC15] text-slate-950' : 'bg-[#3A3F45] text-slate-200'
                   }`}
                 >
@@ -645,7 +645,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onSetTrackingMode('MANUAL');
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors ${
                     !isAutoLock ? 'bg-[#FACC15] text-slate-950' : 'bg-[#3A3F45] text-slate-200'
                   }`}
                 >
@@ -660,7 +660,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     const defPrism = prismPresets[0] ?? PRISM_PRESETS[0];
                     onSelectPrism(selectedPrism.kind === 'prism' ? selectedPrism : defPrism);
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
                     selectedPrism.kind === 'prism'
                       ? 'bg-[#FACC15] text-slate-950 ring-1 ring-[#CA8A04]'
                       : 'bg-[#3A3F45] text-slate-200'
@@ -679,7 +679,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onSelectPrism(nonPrismPreset);
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors ${
                     selectedPrism.kind === 'nonprism'
                       ? 'bg-[#B91C1C] text-white ring-1 ring-red-300/60'
                       : 'bg-[#3A3F45] text-slate-200'
@@ -695,7 +695,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onSelectPrism(sheetPreset);
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
                     selectedPrism.kind === 'sheet'
                       ? 'bg-[#FACC15] text-slate-950 ring-1 ring-[#CA8A04]'
                       : 'bg-[#3A3F45] text-slate-200'
@@ -711,7 +711,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                 <button
                   type="button"
                   onClick={openConstantModal}
-                  className="min-h-[58px] rounded-xl px-2 py-1.5 bg-[#3A3F45] text-slate-100 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98]"
+                  className="min-h-[58px] rounded-xl px-2 py-1.5 bg-[#3A3F45] text-slate-100 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors"
                 >
                   <DockIconConstant className="w-5 h-5" />
                   <span className="text-xs whitespace-nowrap">定数・HT</span>
@@ -723,7 +723,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onToggleLaserPointer();
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
                     telemetry.laserPointer ? 'bg-red-700 text-white' : 'bg-[#3A3F45] text-slate-200'
                   }`}
                 >
@@ -740,7 +740,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onToggleTracklight();
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center font-bold active:bg-black/10 transition-colors ${
                     telemetry.tracklight ? 'bg-amber-600 text-white' : 'bg-[#3A3F45] text-slate-200'
                   }`}
                 >
@@ -757,7 +757,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onSearchPrism();
                   }}
-                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98] transition-transform ${
+                  className={`min-h-[58px] rounded-xl px-2 py-1.5 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors ${
                     telemetry.isSearching ? 'bg-[#0E9AA7] text-white' : 'bg-[#3A3F45] text-slate-200'
                   }`}
                 >
@@ -773,7 +773,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                     onUiClick?.();
                     onChangeFace();
                   }}
-                  className="min-h-[58px] rounded-xl px-2 py-1.5 bg-[#3A3F45] text-slate-200 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98]"
+                  className="min-h-[58px] rounded-xl px-2 py-1.5 bg-[#3A3F45] text-slate-200 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors"
                 >
                   <DockIconFaceFlip className="w-5 h-5" />
                   <span className="text-xs whitespace-nowrap">反転 F{telemetry.face}</span>
@@ -782,7 +782,7 @@ export const TsRightDock: React.FC<TsRightDockProps> = ({
                 <button
                   type="button"
                   onClick={openSlewModal}
-                  className="min-h-[58px] rounded-xl px-2 py-1.5 bg-[#3A3F45] text-slate-200 flex flex-col items-center justify-center gap-1 font-bold active:scale-[0.98]"
+                  className="min-h-[58px] rounded-xl px-2 py-1.5 bg-[#3A3F45] text-slate-200 flex flex-col items-center justify-center gap-1 font-bold active:bg-black/10 transition-colors"
                 >
                   <DockIconSlew className="w-5 h-5" />
                   <span className="text-xs whitespace-nowrap">サーボ旋回</span>

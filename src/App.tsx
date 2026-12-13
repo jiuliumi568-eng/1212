@@ -1,4 +1,4 @@
-import {useCallback, useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   AlignmentRoute,
   AppSettings,
@@ -112,6 +112,8 @@ import {InspectionPanel} from './components/InspectionPanel';
 import {AlertTriangle, Bluetooth, CheckCircle2, Compass, Pin, X} from 'lucide-react';
 import {ElectronicLevelModal, isTiltExceeded} from './components/ElectronicLevelModal';
 import {NumericKeypad} from './components/NumericKeypad';
+import {PointVisibilityModal} from './components/PointVisibilityModal';
+import {getVisiblePoints} from './utils/pointVisibility';
 
 const JOBS_STORAGE_KEY = 's5_sokurimo_jobs_v1';
 const ACTIVE_JOB_KEY = 's5_sokurimo_active_job_v1';
@@ -250,6 +252,7 @@ function loadInitialJobs(): SurveyJob[] {
             rounds: j.rounds ?? [],
             crossSections: j.crossSections ?? [],
             alignmentRoute: j.alignmentRoute ?? null,
+            hiddenPointIds: Array.isArray(j.hiddenPointIds) ? j.hiddenPointIds : [],
           };
         });
       }
@@ -308,6 +311,11 @@ export default function App() {
   });
 
   const job = jobs.find((j) => j.id === activeJobId) ?? jobs[0];
+  const visiblePoints = useMemo(
+    () => getVisiblePoints(job.points, job.hiddenPointIds),
+    [job.points, job.hiddenPointIds]
+  );
+  const hiddenPointCount = job.points.length - visiblePoints.length;
 
   const activeTargetPresets =
     settings.targetPresets && settings.targetPresets.length > 0
@@ -350,6 +358,7 @@ export default function App() {
   const [showSplash, setShowSplash] = useState<boolean>(true);
   const [stationConfirmOpen, setStationConfirmOpen] = useState<boolean>(false);
   const [retroactiveStationEditOpen, setRetroactiveStationEditOpen] = useState<boolean>(false);
+  const [pointVisibilityOpen, setPointVisibilityOpen] = useState<boolean>(false);
   const [cameraTargetPoint, setCameraTargetPoint] = useState<SurveyPoint | null>(null);
   const [cameraAutoCapture, setCameraAutoCapture] = useState<boolean>(false);
   const [cameraReturnTab, setCameraReturnTab] = useState<AppTab>('map');
@@ -882,13 +891,14 @@ export default function App() {
     );
   }, [job.station, selectedPrism.constantMm, ht, job.scaleFactor]);
 
-  // Keep stakeout target synced when switching jobs or modifying/importing points
+  // Keep stakeout target synced when switching jobs or modifying/importing/hiding points
   useEffect(() => {
-    if (stakeoutTargetId && job.points.some((p) => p.id === stakeoutTargetId)) return;
+    const pool = visiblePoints.length > 0 ? visiblePoints : job.points;
+    if (stakeoutTargetId && pool.some((p) => p.id === stakeoutTargetId)) return;
     const fallback =
-      job.points.find((p) => p.type === 'stakeout') ?? job.points[0] ?? null;
+      pool.find((p) => p.type === 'stakeout') ?? pool[0] ?? null;
     setStakeoutTargetId(fallback?.id ?? null);
-  }, [job.id, job.points, stakeoutTargetId]);
+  }, [job.id, job.points, visiblePoints, stakeoutTargetId]);
 
   const updateActiveJob = useCallback(
     (updater: (prev: SurveyJob) => SurveyJob) => {
@@ -897,6 +907,19 @@ export default function App() {
       );
     },
     [activeJobId]
+  );
+
+  const handleUpdateHiddenPointIds = useCallback(
+    (nextHiddenIds: string[]) => {
+      const validIds = new Set(job.points.map((p) => p.id));
+      const cleaned = Array.from(new Set(nextHiddenIds.filter((id) => validIds.has(id))));
+      updateActiveJob((prev) => ({
+        ...prev,
+        hiddenPointIds: cleaned,
+      }));
+      playUiBeep(settings.sound);
+    },
+    [job.points, settings.sound, updateActiveJob]
   );
 
   const applyStationToJob = useCallback((prev: SurveyJob, setup: StationSetup): SurveyJob => {
@@ -2265,7 +2288,7 @@ export default function App() {
   const tiltToleranceSec = settings.tiltToleranceSec ?? 30;
   const tiltErrorActive = isTiltExceeded(telemetry, tiltToleranceSec, connectionMode);
   const tiltMagSec = Math.hypot(telemetry.tiltXSec, telemetry.tiltYSec);
-  const recentMeasured = job.points.filter((p) => p.type === 'measured').slice(-6).reverse();
+  const recentMeasured = visiblePoints.filter((p) => p.type === 'measured').slice(-6).reverse();
 
   const handleMoveStationToPoint = useCallback(
     (pt: SurveyPoint) => {
@@ -2712,167 +2735,174 @@ export default function App() {
         />
       )}
 
-      {/* Bluetooth / TS Connection Status Banner (visible on Home and all sub-screens) */}
-      {connectionBanner && (
-        <div
-          role="status"
-          className={`px-3 py-2 border-b flex items-center justify-between gap-2 text-xs font-extrabold shrink-0 shadow-sm ${
-            connectionBanner.variant === 'success'
-              ? 'bg-emerald-600 text-white border-emerald-800'
-              : connectionBanner.variant === 'error'
-              ? 'bg-red-600 text-white border-red-800'
-              : 'bg-sky-600 text-white border-sky-800'
-          }`}
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            {connectionBanner.variant === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-100" />
-            ) : connectionBanner.variant === 'error' ? (
-              <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
-            ) : (
-              <Bluetooth className="w-4 h-4 shrink-0 text-sky-100" />
-            )}
-            <div className="min-w-0 truncate">
-              <span>{connectionBanner.title}</span>
-              {connectionBanner.detail && (
-                <span className="ml-1.5 font-semibold opacity-95">
-                  — {connectionBanner.detail}
-                </span>
-              )}
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setConnectionBanner(null)}
-            aria-label="閉じる"
-            className="p-1 rounded-md bg-white/15 hover:bg-white/25 text-white shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* Android Screen Pinning Permission / Settings Guidance Banner */}
-      {pinSettingsHintOpen && TrimbleS5Driver.isAndroidNative() && !isScreenPinned && (
-        <div
-          role="status"
-          className="bg-amber-500 text-slate-950 px-3 py-2 border-b border-amber-700 flex items-center justify-between gap-2 text-xs font-extrabold shrink-0 shadow-sm"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <Pin className="w-4 h-4 shrink-0" />
-            <span className="truncate">
-              画面固定が開始できませんでした — Androidの「設定 ＞ セキュリティ ＞ 画面の固定」をONにしてください
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={handleOpenScreenPinSettings}
-              className="px-2.5 py-1 rounded-md bg-slate-950 text-white hover:bg-slate-800 text-[11px] font-extrabold whitespace-nowrap"
-            >
-              Android設定を開く
-            </button>
-            <button
-              type="button"
-              onClick={() => setPinSettingsHintOpen(false)}
-              aria-label="閉じる"
-              className="p-1 rounded-md bg-black/10 hover:bg-black/20 text-slate-950 shrink-0"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Global Tilt / Level Error Alert Banner (both FTConnect & Direct SLIP) */}
-      {activeTab !== 'plane_table' && tiltErrorActive && (
-        <div
-          role="alert"
-          className="bg-red-600 text-white px-3 py-2 border-b border-red-800 flex items-center justify-between gap-2 text-xs font-extrabold shrink-0 shadow-sm"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
-            <span className="truncate">
-              {isFtConnect
-                ? `チルトエラー: ${telemetry.lastWarning || '設定範囲外を検出しました — 本体を整準してください'}`
-                : `チルトエラー: 傾斜 ${formatTiltDMS(tiltMagSec, false)} (許容 ±${formatTiltDMS(tiltToleranceSec, false)} 超過${
-                    telemetry.tiltOutOfRange ? ' · 補償範囲外' : ''
-                  })`}
-            </span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                playUiBeep(settings.sound);
-                setShowLevelModal(true);
-              }}
-              className="px-2 py-1 rounded-md bg-white/20 hover:bg-white/30 text-white text-[11px] font-extrabold whitespace-nowrap"
-            >
-              詳細
-            </button>
-            {isFtConnect && (
-              <>
+      {/* Main Content View + Non-Shifting Top Status Overlays */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {(connectionBanner ||
+          (pinSettingsHintOpen && TrimbleS5Driver.isAndroidNative() && !isScreenPinned) ||
+          (activeTab !== 'plane_table' && (tiltErrorActive || telemetry.lastWarning))) && (
+          <div className="absolute top-0 left-0 right-0 z-40 flex flex-col pointer-events-none">
+            {/* Bluetooth / TS Connection Status Banner (visible on Home and all sub-screens) */}
+            {connectionBanner && (
+              <div
+                role="status"
+                className={`pointer-events-auto px-3 py-2 border-b flex items-center justify-between gap-2 text-xs font-extrabold shadow-sm ${
+                  connectionBanner.variant === 'success'
+                    ? 'bg-emerald-600 text-white border-emerald-800'
+                    : connectionBanner.variant === 'error'
+                    ? 'bg-red-600 text-white border-red-800'
+                    : 'bg-sky-600 text-white border-sky-800'
+                }`}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  {connectionBanner.variant === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-100" />
+                  ) : connectionBanner.variant === 'error' ? (
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+                  ) : (
+                    <Bluetooth className="w-4 h-4 shrink-0 text-sky-100" />
+                  )}
+                  <div className="min-w-0 truncate">
+                    <span>{connectionBanner.title}</span>
+                    {connectionBanner.detail && (
+                      <span className="ml-1.5 font-semibold opacity-95">
+                        — {connectionBanner.detail}
+                      </span>
+                    )}
+                  </div>
+                </div>
                 <button
                   type="button"
-                  onClick={handleOpenFtConnect}
-                  className="px-2 py-1 rounded-md bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-extrabold whitespace-nowrap"
+                  onClick={() => setConnectionBanner(null)}
+                  aria-label="閉じる"
+                  className="p-1 rounded-md bg-white/15 hover:bg-white/25 text-white shrink-0"
                 >
-                  気泡管を開く
+                  <X className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    playUiBeep(settings.sound);
-                    driverRef.current?.clearTiltAlert();
-                  }}
-                  className="px-2.5 py-1 rounded-md bg-white text-red-700 hover:bg-red-50 text-[11px] font-extrabold whitespace-nowrap"
-                >
-                  確認・解除
-                </button>
-              </>
+              </div>
+            )}
+
+            {/* Android Screen Pinning Permission / Settings Guidance Banner */}
+            {pinSettingsHintOpen && TrimbleS5Driver.isAndroidNative() && !isScreenPinned && (
+              <div
+                role="status"
+                className="pointer-events-auto bg-amber-500 text-slate-950 px-3 py-2 border-b border-amber-700 flex items-center justify-between gap-2 text-xs font-extrabold shadow-sm"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <Pin className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    画面固定が開始できませんでした — Androidの「設定 ＞ セキュリティ ＞ 画面の固定」をONにしてください
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleOpenScreenPinSettings}
+                    className="px-2.5 py-1 rounded-md bg-slate-950 text-white hover:bg-slate-800 text-[11px] font-extrabold whitespace-nowrap"
+                  >
+                    Android設定を開く
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPinSettingsHintOpen(false)}
+                    aria-label="閉じる"
+                    className="p-1 rounded-md bg-black/10 hover:bg-black/20 text-slate-950 shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Global Tilt / Level Error Alert Banner (both FTConnect & Direct SLIP) */}
+            {activeTab !== 'plane_table' && tiltErrorActive && (
+              <div
+                role="alert"
+                className="pointer-events-auto bg-red-600 text-white px-3 py-2 border-b border-red-800 flex items-center justify-between gap-2 text-xs font-extrabold shadow-sm"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-200" />
+                  <span className="truncate">
+                    {isFtConnect
+                      ? `チルトエラー: ${telemetry.lastWarning || '設定範囲外を検出しました — 本体を整準してください'}`
+                      : `チルトエラー: 傾斜 ${formatTiltDMS(tiltMagSec, false)} (許容 ±${formatTiltDMS(tiltToleranceSec, false)} 超過${
+                          telemetry.tiltOutOfRange ? ' · 補償範囲外' : ''
+                        })`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiBeep(settings.sound);
+                      setShowLevelModal(true);
+                    }}
+                    className="px-2 py-1 rounded-md bg-white/20 hover:bg-white/30 text-white text-[11px] font-extrabold whitespace-nowrap"
+                  >
+                    詳細
+                  </button>
+                  {isFtConnect && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleOpenFtConnect}
+                        className="px-2 py-1 rounded-md bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-extrabold whitespace-nowrap"
+                      >
+                        気泡管を開く
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playUiBeep(settings.sound);
+                          driverRef.current?.clearTiltAlert();
+                        }}
+                        className="px-2.5 py-1 rounded-md bg-white text-red-700 hover:bg-red-50 text-[11px] font-extrabold whitespace-nowrap"
+                      >
+                        確認・解除
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Global Hardware / Command Warning Alert Banner */}
+            {activeTab !== 'plane_table' && !tiltErrorActive && telemetry.lastWarning && (
+              <div
+                role="alert"
+                className="pointer-events-auto bg-amber-600 text-white px-3 py-2 border-b border-amber-800 flex items-center justify-between gap-2 text-xs font-extrabold shadow-sm"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-100" />
+                  <span className="truncate">{telemetry.lastWarning}</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiBeep(settings.sound);
+                      setActiveTab('settings');
+                    }}
+                    className="px-2 py-1 rounded-md bg-white/20 hover:bg-white/30 text-white text-[11px] font-extrabold whitespace-nowrap"
+                  >
+                    接続/ログ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playUiBeep(settings.sound);
+                      driverRef.current?.clearWarning();
+                    }}
+                    className="px-2 py-1 rounded-md bg-white text-amber-900 hover:bg-amber-50 text-[11px] font-extrabold whitespace-nowrap"
+                  >
+                    閉じる
+                  </button>
+                </div>
+              </div>
             )}
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Global Hardware / Command Warning Alert Banner */}
-      {activeTab !== 'plane_table' && !tiltErrorActive && telemetry.lastWarning && (
-        <div
-          role="alert"
-          className="bg-amber-600 text-white px-3 py-2 border-b border-amber-800 flex items-center justify-between gap-2 text-xs font-extrabold shrink-0 shadow-sm"
-        >
-          <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 shrink-0 text-amber-100" />
-            <span className="truncate">{telemetry.lastWarning}</span>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                playUiBeep(settings.sound);
-                setActiveTab('settings');
-              }}
-              className="px-2 py-1 rounded-md bg-white/20 hover:bg-white/30 text-white text-[11px] font-extrabold whitespace-nowrap"
-            >
-              接続/ログ
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                playUiBeep(settings.sound);
-                driverRef.current?.clearWarning();
-              }}
-              className="px-2 py-1 rounded-md bg-white text-amber-900 hover:bg-amber-50 text-[11px] font-extrabold whitespace-nowrap"
-            >
-              閉じる
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Main Content View */}
-      <main className="flex-1 min-h-0 overflow-hidden">
+        <main className="flex-1 min-h-0 overflow-hidden">
         {activeTab === 'home' && (
           <HomeTileMenu
             jobName={job.name}
@@ -2952,7 +2982,11 @@ export default function App() {
         {activeTab === 'observe' && (
           <MeasureTopoPanel
             jobName={job.name}
-            points={job.points}
+            points={visiblePoints}
+            allPointsForNaming={job.points}
+            totalPointCount={job.points.length}
+            hiddenPointCount={hiddenPointCount}
+            onOpenPointVisibility={() => setPointVisibilityOpen(true)}
             lines={job.lines}
             memos={job.memos ?? []}
             structures={job.structures ?? []}
@@ -3047,6 +3081,7 @@ export default function App() {
                 ...prev,
                 points: prev.points.filter((p) => p.id !== id),
                 observations: prev.observations.filter((o) => o.pointId !== id),
+                hiddenPointIds: (prev.hiddenPointIds ?? []).filter((hid) => hid !== id),
               }))
             }
             onDeleteObservation={(obsId) =>
@@ -3062,7 +3097,7 @@ export default function App() {
 
         {activeTab === 'fieldbook' && (
           <ElectronicFieldbookPanel
-            points={job.points}
+            points={visiblePoints}
             lines={job.lines}
             station={job.station}
             telemetry={telemetry}
@@ -3117,7 +3152,7 @@ export default function App() {
         {activeTab === 'cross_section' && (
           <CrossSectionPanel
             jobName={job.name}
-            points={job.points}
+            points={visiblePoints}
             lines={job.lines}
             observations={job.observations}
             station={job.station}
@@ -3189,7 +3224,7 @@ export default function App() {
 
         {activeTab === 'stakeout' && (
           <StakeoutPanel
-            points={job.points}
+            points={visiblePoints}
             lines={job.lines}
             selectedTargetId={stakeoutTargetId}
             station={job.station}
@@ -3200,7 +3235,7 @@ export default function App() {
             ht={ht}
             htUnset={htUnset}
             toleranceMm={settings.stakeToleranceMm}
-            voiceEnabled={settings.voiceGuidance}
+            voiceEnabled={settings.voiceGuidance && settings.sound.stakeDistanceGuide !== 'none'}
             soundSettings={settings.sound}
             isSimulator={isDemo}
             zone={job.zone}
@@ -3218,7 +3253,19 @@ export default function App() {
             }
             onUpdateHt={handleChangeHt}
             onToggleVoice={() =>
-              setSettings((prev) => ({...prev, voiceGuidance: !prev.voiceGuidance}))
+              setSettings((prev) => {
+                const currentlyEnabled =
+                  prev.voiceGuidance && prev.sound.stakeDistanceGuide !== 'none';
+                const nextEnabled = !currentlyEnabled;
+                return {
+                  ...prev,
+                  voiceGuidance: nextEnabled,
+                  sound: {
+                    ...prev.sound,
+                    stakeDistanceGuide: nextEnabled ? 'voice' : 'none',
+                  },
+                };
+              })
             }
             onOpenStationSetup={() => {
               setSetupReturnTab('stakeout');
@@ -3273,7 +3320,7 @@ export default function App() {
 
         {(activeTab === 'inspect' || activeTab === 'tie') && (
           <InspectionPanel
-            points={job.points}
+            points={visiblePoints}
             inspections={job.inspections}
             tieHistory={job.tieHistory}
             station={job.station}
@@ -3323,7 +3370,7 @@ export default function App() {
         {activeTab === 'cogo' && (
           <div className="h-full overflow-y-auto p-3 bg-[#F8FAFC] text-slate-900">
             <CogoIntersectionPanel
-              points={job.points}
+              points={visiblePoints}
               lines={job.lines}
               station={job.station}
               telemetry={telemetry}
@@ -3364,6 +3411,9 @@ export default function App() {
         {activeTab === 'browse' && (
           <PointsManagerPanel
             job={job}
+            hiddenPointIds={job.hiddenPointIds ?? []}
+            onUpdateHiddenPointIds={handleUpdateHiddenPointIds}
+            onOpenPointVisibility={() => setPointVisibilityOpen(true)}
             coordDecimals={settings.coordDecimals}
             zone={job.zone}
             tempC={settings.tempC ?? 20}
@@ -3401,6 +3451,7 @@ export default function App() {
               updateActiveJob((prev) => ({
                 ...prev,
                 points: prev.points.filter((p) => p.id !== id),
+                hiddenPointIds: (prev.hiddenPointIds ?? []).filter((hid) => hid !== id),
               }))
             }
             onBulkDeletePoints={(ids) => {
@@ -3408,6 +3459,7 @@ export default function App() {
               updateActiveJob((prev) => ({
                 ...prev,
                 points: prev.points.filter((p) => !idSet.has(p.id)),
+                hiddenPointIds: (prev.hiddenPointIds ?? []).filter((hid) => !idSet.has(hid)),
               }));
               playUiBeep(settings.sound);
             }}
@@ -3483,6 +3535,7 @@ export default function App() {
                 ...prev,
                 points: replaceExisting ? importedPts : [...prev.points, ...importedPts],
                 lines: replaceExisting ? importedLines : [...prev.lines, ...importedLines],
+                hiddenPointIds: replaceExisting ? [] : (prev.hiddenPointIds ?? []),
                 observations:
                   importedObs && importedObs.length > 0
                     ? replaceExisting
@@ -3521,6 +3574,7 @@ export default function App() {
                 rounds: restoredJob.rounds ?? [],
                 crossSections: restoredJob.crossSections ?? [],
                 alignmentRoute: restoredJob.alignmentRoute ?? null,
+                hiddenPointIds: restoredJob.hiddenPointIds ?? [],
               };
               setJobs((prev) => [copy, ...prev]);
               setActiveJobId(uid);
@@ -3620,6 +3674,8 @@ export default function App() {
         {activeTab === 'exchange' && (
           <DataExchangePanel
             job={job}
+            hiddenPointCount={hiddenPointCount}
+            onOpenPointVisibility={() => setPointVisibilityOpen(true)}
             importSettings={settings.importSettings}
             onUpdateImportSettings={(patch) =>
               setSettings((prev) => ({
@@ -3641,6 +3697,7 @@ export default function App() {
                 ...prev,
                 points: replaceExisting ? importedPts : [...prev.points, ...importedPts],
                 lines: replaceExisting ? importedLines : [...prev.lines, ...importedLines],
+                hiddenPointIds: replaceExisting ? [] : (prev.hiddenPointIds ?? []),
                 observations:
                   importedObs && importedObs.length > 0
                     ? replaceExisting
@@ -3679,6 +3736,7 @@ export default function App() {
                 rounds: restoredJob.rounds ?? [],
                 crossSections: restoredJob.crossSections ?? [],
                 alignmentRoute: restoredJob.alignmentRoute ?? null,
+                hiddenPointIds: restoredJob.hiddenPointIds ?? [],
               };
               setJobs((prev) => [copy, ...prev]);
               setActiveJobId(uid);
@@ -3746,7 +3804,10 @@ export default function App() {
         {activeTab === 'map' && (
           <div className="h-full flex flex-col bg-white text-slate-900">
             <SurveyPlanMap
-              points={job.points}
+              points={visiblePoints}
+              totalPointCount={job.points.length}
+              hiddenPointCount={hiddenPointCount}
+              onOpenPointVisibility={() => setPointVisibilityOpen(true)}
               lines={job.lines}
               memos={job.memos ?? []}
               structures={job.structures ?? []}
@@ -3789,7 +3850,10 @@ export default function App() {
 
         {activeTab === 'plane_table' && (
           <PlaneTablePanel
-            points={job.points}
+            points={visiblePoints}
+            totalPointCount={job.points.length}
+            hiddenPointCount={hiddenPointCount}
+            onOpenPointVisibility={() => setPointVisibilityOpen(true)}
             lines={job.lines}
             memos={job.memos ?? []}
             structures={job.structures ?? []}
@@ -3957,7 +4021,7 @@ export default function App() {
 
         {activeTab === 'setup' && (
           <StationSetupPanel
-            points={job.points}
+            points={visiblePoints}
             lines={job.lines}
             station={job.station}
             previousStationName={prevStationName}
@@ -4029,7 +4093,8 @@ export default function App() {
             onOpenRetroactiveEdit={() => setRetroactiveStationEditOpen(true)}
           />
         )}
-      </main>
+        </main>
+      </div>
 
       {/* Persistent FIELD-POCKET 5-Icon + Battery TS Hardware Control Bar */}
       {showHardwareBar && (
@@ -4299,6 +4364,16 @@ export default function App() {
           />
         );
       })()}
+
+      {pointVisibilityOpen && (
+        <PointVisibilityModal
+          points={job.points}
+          hiddenPointIds={job.hiddenPointIds ?? []}
+          coordDecimals={settings.coordDecimals}
+          onApply={handleUpdateHiddenPointIds}
+          onClose={() => setPointVisibilityOpen(false)}
+        />
+      )}
 
       {showSplash && (
         <div

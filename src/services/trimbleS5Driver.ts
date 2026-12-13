@@ -364,6 +364,7 @@ export interface AndroidS5BridgeApi {
   ftConnectStop?: () => void;
   ftConnectStopSearch?: () => void;
   ftConnectStopObserve?: () => void;
+  ftConnectGetSettingsRpc?: (requestId: string) => void;
   ftConnectSetLockMode?: (lockMode: number) => void;
   ftConnectSetLockModeRpc?: (requestId: string, lockMode: number) => void;
   ftConnectSetTarget?: (
@@ -1421,52 +1422,7 @@ export class TrimbleS5Driver {
         }
         this.emitTelemetry();
       } else if (type === 'settings') {
-        if (typeof ev.activeTargetId === 'number') {
-          this.ftConnectActiveTargetId = ev.activeTargetId;
-        }
-        // Only apply unsolicited settings snapshot once right after connecting;
-        // never overwrite the user's chosen mode/target/lights mid-session or during measurement.
-        if (
-          this.ftInitialSettingsApplied ||
-          this.telemetry.isMeasuring ||
-          Date.now() < this.ftConnectSettingsSyncUntil
-        ) {
-          this.emitTelemetry();
-          return;
-        }
-        this.ftInitialSettingsApplied = true;
-        if (typeof ev.useLaser === 'boolean') this.telemetry.laserPointer = ev.useLaser;
-        if (typeof ev.guideLight === 'boolean') this.telemetry.tracklight = ev.guideLight;
-        if (typeof ev.targetLockMode === 'number') {
-          this.telemetry.trackingMode =
-            ev.targetLockMode === 0 ? 'MANUAL' : ev.targetLockMode === 2 ? 'FINELOCK' : 'AUTOLOCK';
-        }
-        if (ev.targetType === 0 || ev.targetType === 1 || ev.targetType === 2) {
-          this.ftConnectActiveTargetType = ev.targetType;
-          if (ev.targetType === 1) {
-            if (this.telemetry.edmMode !== 'DR') {
-              this.preDrTrackingMode = this.telemetry.trackingMode;
-            }
-            this.telemetry.edmMode = 'DR';
-            this.telemetry.targetKind = 'nonprism';
-            this.telemetry.trackingMode = 'MANUAL';
-            this.telemetry.prismLocked = false;
-          } else {
-            this.preDrFtConnectTargetType = ev.targetType;
-            // Preserve 'sheet' in app UI if user explicitly chose reflective sheet while FTConnect fell back to target_type=0
-            if (!(ev.targetType === 0 && (this.telemetry.targetKind === 'sheet' || this.desiredNonDrTargetKind === 'sheet'))) {
-              const resolvedKind = ev.targetType === 2 ? 'sheet' : 'prism';
-              this.telemetry.targetKind = resolvedKind;
-              this.desiredNonDrTargetKind = resolvedKind;
-            }
-            if (this.telemetry.edmMode === 'DR') {
-              this.telemetry.edmMode = 'STD';
-              this.telemetry.trackingMode = this.preDrTrackingMode ?? 'AUTOLOCK';
-              this.preDrTrackingMode = null;
-            }
-          }
-        }
-        this.emitTelemetry();
+        this.applyFtConnectSettingsSnapshot(ev, false);
       } else if (type === 'ft_log') {
         const msg = String(ev.message || '').trim();
         if (msg) {
@@ -1501,6 +1457,104 @@ export class TrimbleS5Driver {
         }
       }
     };
+  }
+
+  private applyFtConnectSettingsSnapshot(ev: Record<string, unknown>, forceApply: boolean): void {
+    if (ev.targetType !== 1 && typeof ev.prismTargetId === 'number' && ev.prismTargetId > 0) {
+      this.ftConnectActiveTargetId = ev.prismTargetId;
+    } else if (
+      typeof ev.activeTargetId === 'number' &&
+      (ev.activeTargetId > 0 || ev.targetType === 1)
+    ) {
+      this.ftConnectActiveTargetId = ev.activeTargetId;
+    }
+
+    // Only apply unsolicited settings snapshot once right after connecting;
+    // never overwrite the user's chosen mode/target/lights mid-session or during measurement.
+    if (
+      !forceApply &&
+      (this.ftInitialSettingsApplied ||
+        this.telemetry.isMeasuring ||
+        Date.now() < this.ftConnectSettingsSyncUntil)
+    ) {
+      this.emitTelemetry();
+      return;
+    }
+
+    this.ftInitialSettingsApplied = true;
+    if (typeof ev.useLaser === 'boolean') this.telemetry.laserPointer = ev.useLaser;
+    if (typeof ev.guideLight === 'boolean') this.telemetry.tracklight = ev.guideLight;
+    if (typeof ev.targetLockMode === 'number') {
+      this.telemetry.trackingMode =
+        ev.targetLockMode === 0 ? 'MANUAL' : ev.targetLockMode === 2 ? 'FINELOCK' : 'AUTOLOCK';
+    }
+    if (ev.targetType === 0 || ev.targetType === 1 || ev.targetType === 2) {
+      this.ftConnectActiveTargetType = ev.targetType;
+      if (ev.targetType === 1) {
+        if (this.telemetry.edmMode !== 'DR') {
+          this.preDrTrackingMode = this.telemetry.trackingMode;
+        }
+        this.telemetry.edmMode = 'DR';
+        this.telemetry.targetKind = 'nonprism';
+        this.telemetry.trackingMode = 'MANUAL';
+        this.telemetry.prismLocked = false;
+      } else {
+        this.preDrFtConnectTargetType = ev.targetType;
+        // Preserve 'sheet' in app UI if user explicitly chose reflective sheet while FTConnect fell back to target_type=0
+        if (
+          !(
+            ev.targetType === 0 &&
+            (this.telemetry.targetKind === 'sheet' || this.desiredNonDrTargetKind === 'sheet')
+          )
+        ) {
+          const resolvedKind = ev.targetType === 2 ? 'sheet' : 'prism';
+          this.telemetry.targetKind = resolvedKind;
+          this.desiredNonDrTargetKind = resolvedKind;
+        }
+        if (this.telemetry.edmMode === 'DR') {
+          this.telemetry.edmMode = 'STD';
+          this.telemetry.trackingMode = this.preDrTrackingMode ?? 'AUTOLOCK';
+          this.preDrTrackingMode = null;
+        }
+      }
+    }
+    if (typeof ev.prismLocked === 'boolean') {
+      this.telemetry.prismLocked =
+        this.telemetry.edmMode === 'DR' || this.telemetry.trackingMode === 'MANUAL'
+          ? false
+          : ev.prismLocked;
+    }
+    this.emitTelemetry();
+  }
+
+  private syncInitialFtConnectSettings(): Promise<void> {
+    return this.enqueueFtSettings(async () => {
+      if (this.mode !== 'android_ftconnect' || !this.ftConnectConnected) return;
+      const bridge = getAndroidBridge();
+      if (!bridge?.ftConnectGetSettingsRpc) return;
+      try {
+        const res = await this.callFtConnectRpc(
+          (reqId) => bridge.ftConnectGetSettingsRpc!(reqId),
+          5500
+        );
+        if (
+          this.mode !== 'android_ftconnect' ||
+          !this.ftConnectConnected ||
+          this.ftInitialSettingsApplied ||
+          this.telemetry.isMeasuring ||
+          Date.now() < this.ftConnectSettingsSyncUntil
+        ) {
+          return;
+        }
+        this.applyFtConnectSettingsSnapshot(res, true);
+        this.log(
+          'RX',
+          `FTConnect 初期設定同期: targetType=${this.ftConnectActiveTargetType}, targetId=${this.ftConnectActiveTargetId}, lock=${this.telemetry.trackingMode}`
+        );
+      } catch {
+        // initial snapshot from connectBluetooth already handled asynchronously if emitted
+      }
+    });
   }
 
   private callFtConnectRpc(
@@ -1600,6 +1654,7 @@ export class TrimbleS5Driver {
         this.ftConnectActiveTargetId = 0;
         this.ftConnectActiveTargetType = 0;
         this.preDrFtConnectTargetType = 0;
+        this.ftInitialSettingsApplied = false;
         this.preTrkEdmMode = null;
         this.preTrkTrackingMode = null;
         this.edmConfigSynced = false;
@@ -1622,6 +1677,7 @@ export class TrimbleS5Driver {
           this.telemetry.instrumentSerial = this.connectedBtAddress ?? undefined;
           this.log('SYS', `${label} IPC接続完了 (FTConnect サービス経由で観測・追尾可能)`);
           this.emitTelemetry();
+          this.syncInitialFtConnectSettings().catch(() => {});
           resolve(label);
           return;
         }
@@ -2698,6 +2754,11 @@ export class TrimbleS5Driver {
         if (res.targetType === 0 || res.targetType === 2) {
           appliedType = res.targetType;
         }
+        if (typeof res.prismTargetId === 'number' && res.prismTargetId > 0) {
+          this.ftConnectActiveTargetId = res.prismTargetId;
+        } else if (typeof res.activeTargetId === 'number' && res.activeTargetId > 0) {
+          this.ftConnectActiveTargetId = res.activeTargetId;
+        }
         if (res.targetLockMode === 0 && kind === 'sheet' && this.telemetry.trackingMode !== 'MANUAL') {
           this.telemetry.trackingMode = 'MANUAL';
           this.telemetry.prismLocked = false;
@@ -2851,6 +2912,14 @@ export class TrimbleS5Driver {
             }
             if (resT.targetType === 0 || resT.targetType === 1 || resT.targetType === 2) {
               this.ftConnectActiveTargetType = resT.targetType;
+            }
+            if (typeof resT.prismTargetId === 'number' && resT.prismTargetId > 0 && resT.targetType !== 1) {
+              this.ftConnectActiveTargetId = resT.prismTargetId;
+            } else if (
+              typeof resT.activeTargetId === 'number' &&
+              (resT.activeTargetId > 0 || resT.targetType === 1)
+            ) {
+              this.ftConnectActiveTargetId = resT.activeTargetId;
             }
           } else {
             bridge?.ftConnectSetTarget?.(
@@ -4126,6 +4195,49 @@ export class TrimbleS5Driver {
     return false;
   }
 
+  private async runFtConnectSearchRpc(
+    hRangeDeg = 15.0,
+    vRangeDeg = 15.0,
+    isAborted?: () => boolean
+  ): Promise<{ok: boolean; error: string}> {
+    this.ftConnectSettingsSyncUntil = Math.max(this.ftConnectSettingsSyncUntil, Date.now() + 30000);
+    let reqIdOwned: string | null = null;
+    try {
+      const res = await this.callFtConnectRpc((reqId) => {
+        reqIdOwned = reqId;
+        this.activeFtSearchReqId = reqId;
+        getAndroidBridge()?.ftConnectSearch?.(reqId, hRangeDeg, vRangeDeg);
+      }, 30000);
+      if (isAborted?.()) return {ok: false, error: 'サーチを中止しました'};
+      const ok = Boolean(res.ok);
+      const resErr = typeof res.error === 'string' ? res.error.trim() : '';
+      this.telemetry.prismLocked = ok;
+      if (!ok && resErr && TrimbleS5Driver.isTiltErrorMessage(resErr)) {
+        this.telemetry.tiltOutOfRange = true;
+        this.lastFtTiltErrorAt = Date.now();
+        this.ftCleanMonitoringCount = 0;
+      }
+      return {ok, error: resErr};
+    } catch (err) {
+      if (isAborted?.()) return {ok: false, error: 'サーチを中止しました'};
+      const msg = (err as Error).message;
+      if (/タイムアウト|timeout/i.test(msg)) {
+        getAndroidBridge()?.ftConnectStopSearch?.();
+      }
+      this.telemetry.prismLocked = false;
+      if (TrimbleS5Driver.isTiltErrorMessage(msg)) {
+        this.telemetry.tiltOutOfRange = true;
+        this.lastFtTiltErrorAt = Date.now();
+        this.ftCleanMonitoringCount = 0;
+      }
+      return {ok: false, error: msg};
+    } finally {
+      if (reqIdOwned && this.activeFtSearchReqId === reqIdOwned) {
+        this.activeFtSearchReqId = null;
+      }
+    }
+  }
+
   public async searchPrism(): Promise<boolean> {
     if (this.telemetry.edmMode === 'DR') {
       const msg = 'ノンプリ(DR)モード中はプリズムサーチできません（測距モードをプリズムへ変更してください）';
@@ -4182,57 +4294,50 @@ export class TrimbleS5Driver {
         this.emitTelemetry();
         return false;
       }
-      this.log('TX', 'FTConnect プリズムサーチ開始 (±15°)');
       try {
-        const res = await this.callFtConnectRpc((reqId) => {
-          this.activeFtSearchReqId = reqId;
-          getAndroidBridge()?.ftConnectSearch?.(reqId, 15.0, 15.0);
-        }, 28000);
-        if (isAborted()) return false;
-        const ok = Boolean(res.ok);
-        const resErr = typeof res.error === 'string' ? res.error.trim() : '';
-        if (ok) {
-          this.telemetry.prismLocked = true;
-        } else if (resErr) {
-          this.telemetry.lastWarning = resErr;
-          if (TrimbleS5Driver.isTiltErrorMessage(resErr)) {
-            this.telemetry.tiltOutOfRange = true;
-            this.lastFtTiltErrorAt = Date.now();
-            this.ftCleanMonitoringCount = 0;
-          }
-        }
-        this.log(
-          'RX',
-          ok
-            ? 'FTConnect プリズムサーチ完了 (LOCKED)'
-            : resErr
-            ? `FTConnect サーチ失敗: ${resErr}`
-            : 'FTConnect サーチ対象未検出'
-        );
-        this.telemetry.isSearching = false;
-        this.emitTelemetry();
-        return ok;
-      } catch (err) {
-        if (isAborted()) return false;
-        const msg = (err as Error).message;
-        if (TrimbleS5Driver.isTiltErrorMessage(msg)) {
-          this.telemetry.tiltOutOfRange = true;
-          this.lastFtTiltErrorAt = Date.now();
-          this.ftCleanMonitoringCount = 0;
-        }
-        this.telemetry.lastWarning = msg;
-        this.log('SYS', `FTConnectサーチエラー: ${msg}`);
+        await this.pendingFtSettingsChain;
+      } catch {
+        // prior settings warning already recorded; proceed to search
+      }
+      if (isAborted()) {
         this.telemetry.isSearching = false;
         this.emitTelemetry();
         return false;
-      } finally {
-        if (myToken === this.searchToken) {
-          this.activeFtSearchReqId = null;
+      }
+      if (this.telemetry.trackingMode === 'MANUAL') {
+        await this.setTrackingMode('AUTOLOCK');
+        if (isAborted()) {
+          this.telemetry.isSearching = false;
+          this.emitTelemetry();
+          return false;
         }
       }
+      this.log('TX', 'FTConnect プリズムサーチ開始 (±15°)');
+      const {ok, error: resErr} = await this.runFtConnectSearchRpc(15.0, 15.0, isAborted);
+      if (isAborted()) return false;
+      if (!ok) {
+        this.telemetry.lastWarning = resErr || 'プリズムサーチで対象を捕捉できませんでした';
+      }
+      this.log(
+        ok ? 'RX' : resErr ? 'SYS' : 'RX',
+        ok
+          ? 'FTConnect プリズムサーチ完了 (LOCKED)'
+          : resErr
+          ? `FTConnect サーチ失敗: ${resErr}`
+          : 'FTConnect サーチ対象未検出'
+      );
+      this.telemetry.isSearching = false;
+      this.emitTelemetry();
+      return ok;
     }
 
     // Real S5: ensure Autolock target mode (0x99), send 0x98 prep, then 0x6B scan start
+    if (this.telemetry.trackingMode === 'MANUAL') {
+      this.telemetry.trackingMode = 'AUTOLOCK';
+    }
+    this.telemetry.prismLocked = false;
+    this.emitTelemetry();
+
     await this.sendSlipFrame(buildS5TrackingModeFrame(0x02, 0x02));
     if (isAborted()) return false;
     const wait98 = this.waitForSlipFrame(
@@ -4278,17 +4383,28 @@ export class TrimbleS5Driver {
     }
 
     if (this.streamRxCount > 0) {
-      // Wait briefly for search completion / lock state in 0x64 stream
-      await this.waitForSlipFrame(
-        (_f, info) => info?.kind === 'STREAM_64' && info.motorStatus === 0x02 && !info.isMoving,
-        4500
+      // Wait briefly for search/motor motion to begin before waiting for stop/lock in 0x64 stream
+      const started = await this.waitForSlipFrame(
+        (_f, info) => info?.kind === 'STREAM_64' && (info.isMoving || info.trackingA === 0x02),
+        900
       );
       if (isAborted()) return false;
+      if (started) {
+        await this.waitForSlipFrame(
+          (_f, info) => info?.kind === 'STREAM_64' && !info.isMoving,
+          9000
+        );
+        if (isAborted()) return false;
+      }
     }
 
+    const locked = this.streamRxCount > 0 ? Boolean(this.telemetry.prismLocked) : true;
     this.telemetry.isSearching = false;
+    if (!locked && !this.telemetry.lastWarning) {
+      this.telemetry.lastWarning = 'プリズムを検出できませんでした';
+    }
     this.emitTelemetry();
-    return true;
+    return locked;
   }
 
   public cancelSearch(): void {
@@ -4353,6 +4469,23 @@ export class TrimbleS5Driver {
           waiter.reject(new Error('観測を中止しました'));
         }
       }
+      if (this.activeFtSearchReqId && this.telemetry.isMeasuring) {
+        const reqId = this.activeFtSearchReqId;
+        this.activeFtSearchReqId = null;
+        const waiter = this.ftConnectWaiters.get(reqId);
+        if (waiter) {
+          this.ftConnectWaiters.delete(reqId);
+          window.clearTimeout(waiter.timer);
+          waiter.reject(new Error('観測を中止しました'));
+        }
+        const bridge = getAndroidBridge();
+        if (bridge?.ftConnectStopSearch) {
+          bridge.ftConnectStopSearch();
+        } else {
+          bridge?.ftConnectStop?.();
+        }
+      }
+      this.telemetry.isSearching = false;
       getAndroidBridge()?.ftConnectStopObserve?.();
     } else if (this.mode === 'android_bt' || this.mode === 'web_ble') {
       this.activeSlipMeasureResolvers.forEach((res) => res(null));
@@ -4470,7 +4603,7 @@ export class TrimbleS5Driver {
         this.emitTelemetry();
         return this.getTelemetry();
       }
-      // Guarantee non-prism DR hardware state is synced before firing observe()
+      // Guarantee non-prism DR or prism/sheet hardware state is synced before search/observe
       if (this.telemetry.edmMode === 'DR' && this.ftConnectActiveTargetType !== 1) {
         const synced = await this.setEdmMode('DR', true);
         if (!synced || myToken === this.measureAbortedToken) {
@@ -4484,94 +4617,217 @@ export class TrimbleS5Driver {
           this.emitTelemetry();
           return this.getTelemetry();
         }
-      }
-      const observeRpcTimeoutMs = this.telemetry.edmMode === 'DR' ? 36000 : 30000;
-      this.ftConnectSettingsSyncUntil = Math.max(
-        this.ftConnectSettingsSyncUntil,
-        Date.now() + observeRpcTimeoutMs
-      );
-      this.log('TX', `FTConnect 測距観測 (OBSERVE_VHSD 10500 · ${this.telemetry.edmMode}/${this.telemetry.targetKind ?? 'prism'})`);
-      try {
-        const res = await this.callFtConnectRpc(
-          (reqId) => {
-            this.activeFtObserveReqId = reqId;
-            getAndroidBridge()?.ftConnectObserve?.(reqId, true);
-          },
-          observeRpcTimeoutMs
-        );
-        if (myToken === this.measureAbortedToken) {
-          this.telemetry.lastMeasureError = '観測を中止しました';
-          this.telemetry.lastWarning = undefined;
+      } else if (this.telemetry.edmMode !== 'DR' && this.ftConnectActiveTargetType === 1) {
+        const synced = await this.setEdmMode(this.telemetry.edmMode, true);
+        if (!synced || myToken === this.measureAbortedToken) {
+          if (myToken === this.measureAbortedToken) {
+            this.telemetry.lastMeasureError = '観測を中止しました';
+          } else if (!this.telemetry.lastMeasureError) {
+            this.telemetry.lastMeasureError =
+              this.telemetry.lastWarning || 'プリズムモードへの切替に失敗しました';
+          }
+          this.telemetry.isMeasuring = false;
+          this.emitTelemetry();
           return this.getTelemetry();
         }
-        const hasSd =
-          typeof res.sd === 'number' && Number.isFinite(res.sd) && (res.sd as number) > 0.001;
-        if (typeof res.haRad === 'number') this.telemetry.haRad = normalizeRad(res.haRad - this.haCircleOffsetRad);
-        if (typeof res.vaRad === 'number') {
-          this.telemetry.vaRad = normalizeRad(res.vaRad);
-          this.telemetry.face = this.telemetry.vaRad >= Math.PI ? 2 : 1;
-        }
-        if (hasSd) this.telemetry.sd = res.sd as number;
-        this.telemetry.hd = Math.abs(this.telemetry.sd * Math.sin(this.telemetry.vaRad));
-        this.telemetry.vd = this.telemetry.sd * Math.cos(this.telemetry.vaRad);
-        if (typeof res.prismLocked === 'boolean') {
-          this.telemetry.prismLocked =
-            this.telemetry.edmMode === 'DR' || this.telemetry.trackingMode === 'MANUAL'
-              ? false
-              : res.prismLocked;
-        }
-        if (typeof res.batteryPct === 'number') this.telemetry.batteryPct = res.batteryPct;
-        const resErr = typeof res.error === 'string' ? res.error.trim() : '';
-        const explicitFail = res.ok === false;
-        if (resErr || explicitFail) {
-          const errMsg = resErr || 'FTConnect 測距が拒否されました';
-          this.telemetry.lastWarning = errMsg;
-          this.telemetry.lastMeasureError = errMsg;
-          if (TrimbleS5Driver.isTiltErrorMessage(errMsg) || res.tiltOutOfRange === true) {
-            this.telemetry.tiltOutOfRange = true;
-            this.lastFtTiltErrorAt = Date.now();
-            this.ftCleanMonitoringCount = 0;
+      }
+
+      const observeRpcTimeoutMs = this.telemetry.edmMode === 'DR' ? 36000 : 30000;
+      const shouldAutolockPrism =
+        this.telemetry.edmMode !== 'DR' &&
+        this.telemetry.trackingMode !== 'MANUAL' &&
+        this.telemetry.targetKind !== 'sheet';
+      let ranSearchThisMeasure = false;
+
+      const runFtObserveOnce = async (): Promise<{
+        ok: boolean;
+        errMsg: string;
+        aborted: boolean;
+        isTilt: boolean;
+      }> => {
+        this.ftConnectSettingsSyncUntil = Math.max(
+          this.ftConnectSettingsSyncUntil,
+          Date.now() + observeRpcTimeoutMs
+        );
+        this.log(
+          'TX',
+          `FTConnect 測距観測 (OBSERVE_VHSD 10500 · ${this.telemetry.edmMode}/${this.telemetry.targetKind ?? 'prism'})`
+        );
+        try {
+          const res = await this.callFtConnectRpc(
+            (reqId) => {
+              this.activeFtObserveReqId = reqId;
+              getAndroidBridge()?.ftConnectObserve?.(reqId, true);
+            },
+            observeRpcTimeoutMs
+          );
+          if (myToken === this.measureAbortedToken) {
+            return {ok: false, errMsg: '観測を中止しました', aborted: true, isTilt: false};
           }
-        } else if (!hasSd) {
-          const msg = 'FTConnect 有効な測距値(SD)を取得できませんでした';
-          this.telemetry.lastWarning = msg;
-          this.telemetry.lastMeasureError = msg;
-        } else {
+          const hasSd =
+            typeof res.sd === 'number' && Number.isFinite(res.sd) && (res.sd as number) > 0.001;
+          if (typeof res.haRad === 'number') {
+            this.telemetry.haRad = normalizeRad(res.haRad - this.haCircleOffsetRad);
+          }
+          if (typeof res.vaRad === 'number') {
+            this.telemetry.vaRad = normalizeRad(res.vaRad);
+            this.telemetry.face = this.telemetry.vaRad >= Math.PI ? 2 : 1;
+          }
+          if (hasSd) this.telemetry.sd = res.sd as number;
+          this.telemetry.hd = Math.abs(this.telemetry.sd * Math.sin(this.telemetry.vaRad));
+          this.telemetry.vd = this.telemetry.sd * Math.cos(this.telemetry.vaRad);
+          if (typeof res.prismLocked === 'boolean') {
+            this.telemetry.prismLocked =
+              this.telemetry.edmMode === 'DR' || this.telemetry.trackingMode === 'MANUAL'
+                ? false
+                : res.prismLocked;
+          }
+          if (typeof res.batteryPct === 'number') this.telemetry.batteryPct = res.batteryPct;
+
+          const resErr = typeof res.error === 'string' ? res.error.trim() : '';
+          const explicitFail = res.ok === false;
+          const isTilt =
+            res.tiltOutOfRange === true || (resErr ? TrimbleS5Driver.isTiltErrorMessage(resErr) : false);
+          if (resErr || explicitFail) {
+            return {
+              ok: false,
+              errMsg: resErr || 'FTConnect 測距が拒否されました',
+              aborted: false,
+              isTilt,
+            };
+          }
+          if (!hasSd) {
+            return {
+              ok: false,
+              errMsg: 'FTConnect 有効な測距値(SD)を取得できませんでした',
+              aborted: false,
+              isTilt: false,
+            };
+          }
+          return {ok: true, errMsg: '', aborted: false, isTilt: false};
+        } catch (err) {
+          const msg = (err as Error).message;
+          const aborted = myToken === this.measureAbortedToken || /中止/.test(msg);
+          if (!aborted && /タイムアウト|timeout/i.test(msg)) {
+            getAndroidBridge()?.ftConnectStopObserve?.();
+          }
+          return {
+            ok: false,
+            errMsg: aborted ? '観測を中止しました' : msg,
+            aborted,
+            isTilt: !aborted && TrimbleS5Driver.isTiltErrorMessage(msg),
+          };
+        } finally {
+          this.activeFtObserveReqId = null;
+        }
+      };
+
+      try {
+        // Match PocketField behavior: in Autolock prism mode, ensure prism is locked before firing EDM
+        if (shouldAutolockPrism && !this.telemetry.prismLocked) {
+          ranSearchThisMeasure = true;
+          this.telemetry.isSearching = true;
+          this.emitTelemetry();
+          this.log('TX', 'FTConnect 自動追尾未ロックのため測距前にプリズムサーチ実行 (±15°)');
+          const searchOutcome = await this.runFtConnectSearchRpc(
+            15.0,
+            15.0,
+            () => myToken === this.measureAbortedToken
+          );
+          this.telemetry.isSearching = false;
+          if (myToken === this.measureAbortedToken) {
+            this.telemetry.lastMeasureError = '観測を中止しました';
+            this.telemetry.lastWarning = undefined;
+            return this.getTelemetry();
+          }
+          if (!searchOutcome.ok) {
+            if (searchOutcome.error && TrimbleS5Driver.isTiltErrorMessage(searchOutcome.error)) {
+              this.telemetry.lastWarning = searchOutcome.error;
+              this.telemetry.lastMeasureError = searchOutcome.error;
+              this.telemetry.tiltOutOfRange = true;
+              this.lastFtTiltErrorAt = Date.now();
+              this.ftCleanMonitoringCount = 0;
+              this.log('SYS', `FTConnect チルトエラーにより測距中断: ${searchOutcome.error}`);
+              return this.getTelemetry();
+            }
+            this.log(
+              'SYS',
+              `FTConnect サーチ結果未確定 (${searchOutcome.error || 'unconfirmed'}) -> OBSERVE_VHSD(10500)を直接実行して測距試行`
+            );
+          } else {
+            this.log('RX', 'FTConnect プリズム捕捉完了 (LOCKED) -> 測距実行');
+          }
+        }
+
+        let shot = await runFtObserveOnce();
+
+        // If prism was thought locked (or lock was lost right as EDM fired), re-search once and retry observe
+        if (!shot.ok && !shot.aborted && !shot.isTilt && shouldAutolockPrism && !ranSearchThisMeasure) {
+          ranSearchThisMeasure = true;
+          this.log(
+            'SYS',
+            `FTConnect 自動追尾測距未完了 (${shot.errMsg}) -> プリズム再サーチ後に測距リトライ`
+          );
+          this.telemetry.isSearching = true;
+          this.emitTelemetry();
+          const retrySearch = await this.runFtConnectSearchRpc(
+            15.0,
+            15.0,
+            () => myToken === this.measureAbortedToken
+          );
+          this.telemetry.isSearching = false;
+          if (myToken === this.measureAbortedToken) {
+            this.telemetry.lastMeasureError = '観測を中止しました';
+            this.telemetry.lastWarning = undefined;
+            return this.getTelemetry();
+          }
+          if (retrySearch.ok) {
+            shot = await runFtObserveOnce();
+          } else if (retrySearch.error) {
+            shot = {
+              ok: false,
+              errMsg: retrySearch.error,
+              aborted: false,
+              isTilt: TrimbleS5Driver.isTiltErrorMessage(retrySearch.error),
+            };
+          } else {
+            shot = {
+              ok: false,
+              errMsg: 'プリズムを再捕捉できませんでした（視準・プリズム位置を確認してください）',
+              aborted: false,
+              isTilt: false,
+            };
+          }
+        }
+
+        if (shot.aborted || myToken === this.measureAbortedToken) {
+          this.telemetry.lastMeasureError = '観測を中止しました';
+          this.telemetry.lastWarning = undefined;
+        } else if (shot.ok) {
           this.telemetry.tiltOutOfRange = false;
           this.lastFtTiltErrorAt = 0;
           this.ftCleanMonitoringCount = 0;
           this.telemetry.lastWarning = undefined;
           this.telemetry.lastMeasureError = undefined;
-        }
-        if (hasSd && !resErr && !explicitFail) {
           this.log(
             'RX',
             `FTConnect 測距完了 HA=${formatAngleShort(this.telemetry.haRad)} VA=${formatAngleShort(
               this.telemetry.vaRad
             )} SD=${this.telemetry.sd.toFixed(5)}m`
           );
-        }
-      } catch (err) {
-        const msg = (err as Error).message;
-        const aborted = myToken === this.measureAbortedToken || /中止/.test(msg);
-        if (aborted) {
-          this.telemetry.lastMeasureError = '観測を中止しました';
-          this.telemetry.lastWarning = undefined;
         } else {
-          this.telemetry.lastWarning = msg;
-          this.telemetry.lastMeasureError = msg;
-          if (TrimbleS5Driver.isTiltErrorMessage(msg)) {
+          this.telemetry.lastWarning = shot.errMsg;
+          this.telemetry.lastMeasureError = shot.errMsg;
+          if (shot.isTilt) {
             this.telemetry.tiltOutOfRange = true;
             this.lastFtTiltErrorAt = Date.now();
             this.ftCleanMonitoringCount = 0;
           }
-          this.log('SYS', `FTConnect 測距エラー: ${msg}`);
-          if (/タイムアウト|timeout/i.test(msg)) {
-            getAndroidBridge()?.ftConnectStopObserve?.();
-          }
+          this.log('SYS', `FTConnect 測距エラー: ${shot.errMsg}`);
         }
       } finally {
         this.activeFtObserveReqId = null;
+        this.telemetry.isSearching = false;
         this.ftConnectSettingsSyncUntil = Math.max(
           this.ftConnectSettingsSyncUntil,
           Date.now() + 4000
@@ -4664,7 +4920,7 @@ export class TrimbleS5Driver {
           (info.measCompleted === true ||
             (info.measShotId !== undefined && info.measShotId !== 0 && info.measShotId !== prevShotId) ||
             Math.abs(info.sdM - prevSd) > 0.00001 ||
-            (gotOkAck69 && !info.isMoving && Date.now() - shotSentAt >= 900)),
+            (gotOkAck69 && !info.isMoving && Date.now() - shotSentAt >= 2200)),
         shotTimeoutMs
       );
 

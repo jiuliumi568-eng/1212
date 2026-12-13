@@ -616,9 +616,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
         <button
           type="button"
           onClick={() => setActivePage('form')}
-          className={`min-h-[30px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+          className={`min-h-[30px] rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
             activePage === 'form'
-              ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold'
+              ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950'
               : 'bg-slate-100 border border-slate-300 text-slate-700 hover:bg-slate-200'
           }`}
         >
@@ -628,9 +628,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
         <button
           type="button"
           onClick={() => setActivePage('map_picker')}
-          className={`min-h-[30px] rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+          className={`min-h-[30px] rounded-lg text-xs font-extrabold flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
             activePage === 'map_picker'
-              ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold'
+              ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950'
               : 'bg-slate-100 border border-slate-300 text-slate-700 hover:bg-slate-200'
           }`}
         >
@@ -647,9 +647,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setMapPickTarget('station')}
-                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap truncate ${
+                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-extrabold whitespace-nowrap truncate ${
                     mapPickTarget === 'station'
-                      ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950 font-extrabold'
+                      ? 'bg-[#FACC15] border border-[#CA8A04] text-slate-950'
                       : 'bg-white border border-slate-300 text-slate-700'
                   }`}
                 >
@@ -658,9 +658,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => setMapPickTarget('backsight')}
-                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-bold whitespace-nowrap truncate ${
+                  className={`min-h-[32px] px-2.5 rounded-lg text-[11px] font-extrabold whitespace-nowrap truncate ${
                     mapPickTarget === 'backsight'
-                      ? 'bg-emerald-600 text-white'
+                      ? 'bg-emerald-600 border border-emerald-700 text-white'
                       : 'bg-white border border-slate-300 text-slate-700'
                   }`}
                 >
@@ -730,9 +730,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
             />
           </div>
 
-          <div className="px-2 py-1.5 bg-white border-t border-slate-200 shrink-0 space-y-1">
+          <div className="relative px-2 py-1.5 bg-white border-t border-slate-200 shrink-0">
             {bsNotice && (
-              <div className="text-[11px] font-bold text-emerald-700 truncate text-center">
+              <div className="absolute -top-8 left-2 right-2 z-20 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 text-[11px] font-bold text-emerald-700 truncate text-center shadow-md pointer-events-none">
                 {bsNotice}
               </div>
             )}
@@ -757,9 +757,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
             <button
               type="button"
               onClick={() => setMethod('known_backsight')}
-              className={`min-h-[42px] py-1 px-1.5 rounded-xl text-xs font-bold border-2 flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[42px] py-1 px-1.5 rounded-xl text-xs font-extrabold border-2 flex items-center justify-center gap-1.5 transition-colors ${
                 method === 'known_backsight'
-                  ? 'bg-[#FEF9C3] border-[#CA8A04] text-slate-950 font-extrabold shadow-sm'
+                  ? 'bg-[#FEF9C3] border-[#CA8A04] text-slate-950 shadow-sm'
                   : 'bg-white border-slate-200 text-slate-700 hover:bg-[#FEFCE8] hover:border-[#EAB308]'
               }`}
             >
@@ -769,9 +769,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
             <button
               type="button"
               onClick={() => setMethod('resection')}
-              className={`min-h-[42px] py-1 px-1.5 rounded-xl text-xs font-bold border-2 flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[42px] py-1 px-1.5 rounded-xl text-xs font-extrabold border-2 flex items-center justify-center gap-1.5 transition-colors ${
                 method === 'resection'
-                  ? 'bg-[#FEF9C3] border-[#CA8A04] text-slate-950 font-extrabold shadow-sm'
+                  ? 'bg-[#FEF9C3] border-[#CA8A04] text-slate-950 shadow-sm'
                   : 'bg-white border-slate-200 text-slate-700 hover:bg-[#FEFCE8] hover:border-[#EAB308]'
               }`}
             >
@@ -781,9 +781,9 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
             <button
               type="button"
               onClick={() => setMethod('manual')}
-              className={`min-h-[42px] py-1 px-1.5 rounded-xl text-xs font-bold border-2 flex items-center justify-center gap-1.5 transition-all ${
+              className={`min-h-[42px] py-1 px-1.5 rounded-xl text-xs font-extrabold border-2 flex items-center justify-center gap-1.5 transition-colors ${
                 method === 'manual'
-                  ? 'bg-[#FEF9C3] border-[#CA8A04] text-slate-950 font-extrabold shadow-sm'
+                  ? 'bg-[#FEF9C3] border-[#CA8A04] text-slate-950 shadow-sm'
                   : 'bg-white border-slate-200 text-slate-700 hover:bg-[#FEFCE8] hover:border-[#EAB308]'
               }`}
             >
@@ -1476,7 +1476,7 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
           )}
 
           {/* Current Station Status Card */}
-          <div className="rounded-xl bg-white border border-slate-200 p-2 text-xs space-y-1 shadow-2xs">
+          <div className="relative rounded-xl bg-white border border-slate-200 p-2 text-xs space-y-1 shadow-2xs">
             <div className="flex items-center justify-between font-bold text-[11px]">
               <span className="text-slate-900 truncate">
                 現在設置: {station.stationName} (HI {station.hiUnset ? '設定なし' : `${station.hi.toFixed(3)}m`})
@@ -1489,7 +1489,7 @@ export const StationSetupPanel: React.FC<StationSetupPanelProps> = ({
               X {station.stationX.toFixed(3)} · Y {station.stationY.toFixed(3)} · Z {station.stationZ.toFixed(3)}
             </div>
             {bsNotice && (
-              <div className="flex items-center gap-1 text-emerald-700 font-bold text-[11px] truncate">
+              <div className="absolute -top-8 left-1 right-1 z-20 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-300 flex items-center justify-center gap-1 text-emerald-700 font-bold text-[11px] truncate shadow-md pointer-events-none">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                 <span className="truncate">{bsNotice}</span>
               </div>

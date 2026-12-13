@@ -684,10 +684,10 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
               key={m.id}
               type="button"
               onClick={() => handleModeChange(m.id)}
-              className={`min-h-[40px] px-1.5 rounded-lg text-xs font-bold whitespace-nowrap flex items-center justify-center gap-1 ${
+              className={`min-h-[40px] px-1.5 rounded-lg border text-xs font-bold whitespace-nowrap flex items-center justify-center gap-1 ${
                 mode === m.id
-                  ? 'bg-[#FACC15] text-slate-950 font-extrabold border border-[#CA8A04] shadow-sm'
-                  : 'bg-white/85 text-slate-700 hover:bg-amber-50'
+                  ? 'bg-[#FACC15] text-slate-950 border-[#CA8A04] shadow-sm'
+                  : 'bg-white/85 border-transparent text-slate-700 hover:bg-amber-50'
               }`}
             >
               {m.icon}
@@ -754,8 +754,9 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
         <div
           className={`${
             showMap ? 'lg:col-span-6 xl:col-span-5' : ''
-          } overflow-y-auto rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 space-y-3`}
+          } relative min-h-0 flex flex-col rounded-2xl border border-slate-200 bg-white overflow-hidden`}
         >
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
           {mode === 'st' && (
             <>
               <div className="text-xs font-bold text-[#92400E]">ST計算 (2点間の方向角・距離)</div>
@@ -1126,7 +1127,7 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
                               aria-label={`外周線色: ${preset.label}`}
                               style={{backgroundColor: preset.hex}}
                               className={`w-5 h-5 rounded-md ${preset.swatchClass} border ${
-                                active ? 'border-slate-950 ring-2 ring-slate-900 scale-110' : 'border-white/80 opacity-85'
+                                active ? 'border-slate-950 ring-2 ring-slate-900 ring-offset-1' : 'border-white/80 opacity-85'
                               }`}
                             />
                           );
@@ -1550,7 +1551,7 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
                                   aria-label={`分割線色: ${preset.label}`}
                                   style={{backgroundColor: preset.hex}}
                                   className={`w-5 h-5 rounded-md ${preset.swatchClass} border ${
-                                    active ? 'border-slate-950 ring-2 ring-slate-900 scale-110' : 'border-white/80 opacity-85'
+                                    active ? 'border-slate-950 ring-2 ring-slate-900 ring-offset-1' : 'border-white/80 opacity-85'
                                   }`}
                                 />
                               );
@@ -1594,8 +1595,10 @@ export const CogoIntersectionPanel: React.FC<CogoIntersectionPanelProps> = ({
             </>
           )}
 
+          </div>
+
           {savedNotice && (
-            <div className="flex items-center gap-1.5 p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-700">
+            <div className="pointer-events-none absolute bottom-2 left-3 right-3 z-20 flex items-center gap-1.5 p-2.5 rounded-xl bg-emerald-50/95 border border-emerald-200 text-xs font-bold text-emerald-700 shadow-md">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span>{savedNotice}</span>
             </div>

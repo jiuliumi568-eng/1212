@@ -7,6 +7,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +17,7 @@ import android.os.VibratorManager
 import android.provider.MediaStore
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
+import android.speech.tts.Voice
 import android.util.Base64
 import android.view.KeyEvent
 import android.view.ViewGroup
@@ -82,9 +84,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     @Volatile
     private var ttsReady: Boolean = false
+    private var defaultJaVoice: Voice? = null
     private var pendingTtsText: String? = null
     private var pendingTtsGender: String = "female"
     private var pendingTtsVolume: Float = 1.0f
+    private var pendingTtsRate: Float = 1.05f
+    private var pendingTtsPitch: Float = 1.08f
+    private var pendingTtsVoiceName: String = "auto"
 
     private lateinit var webView: WebView
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -940,6 +946,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
+        fun ftConnectGetSettingsRpc(requestId: String) {
+            lifecycleScope.launch {
+                val reqQuoted = JSONObject.quote(requestId)
+                runCatching {
+                    ftConnectTransport.getSettings()
+                }.onSuccess { resultJson ->
+                    evalJs("window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, $resultJson, null)")
+                }.onFailure { err ->
+                    val errQuoted = JSONObject.quote(err.message ?: "FTConnect 設定取得エラー")
+                    evalJs("window.__onAndroidFtConnectResponse && window.__onAndroidFtConnectResponse($reqQuoted, null, $errQuoted)")
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun ftConnectSetTarget(targetType: Int, activeTargetId: Int, useLaser: Boolean, guideLight: Boolean) {
             lifecycleScope.launch {
                 runCatching {
@@ -1097,22 +1118,75 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
 
         @JavascriptInterface
+        fun getJaVoicesJson(): String {
+            val arr = JSONArray()
+            if (!ttsReady) return arr.toString()
+            runCatching {
+                val voices = tts?.voices ?: return@runCatching
+                voices.filter { v ->
+                    v.locale?.language?.equals("ja", ignoreCase = true) == true
+                }.sortedBy { it.name }.forEach { v ->
+                    val netTag = if (v.isNetworkConnectionRequired) "ネット" else "オフライン"
+                    val obj = JSONObject().apply {
+                        put("name", v.name)
+                        put("label", "${v.name} ($netTag)")
+                        put("lang", v.locale?.toLanguageTag() ?: "ja-JP")
+                    }
+                    arr.put(obj)
+                }
+            }
+            return arr.toString()
+        }
+
+        @JavascriptInterface
         fun speakJa(text: String, gender: String) {
-            speakJaWithVolume(text, gender, 1.0f)
+            speakJaWithOptions(
+                text,
+                gender,
+                1.0f,
+                1.05f,
+                if (gender == "male") 0.85f else 1.08f,
+                "auto"
+            )
         }
 
         @JavascriptInterface
         fun speakJaWithVolume(text: String, gender: String, volume: Float) {
+            speakJaWithOptions(
+                text,
+                gender,
+                volume,
+                1.05f,
+                if (gender == "male") 0.85f else 1.08f,
+                "auto"
+            )
+        }
+
+        @JavascriptInterface
+        fun speakJaWithOptions(
+            text: String,
+            gender: String,
+            volume: Float,
+            rate: Float,
+            pitch: Float,
+            voiceName: String
+        ) {
             if (text.isBlank() || volume <= 0.001f) return
             val clampedVol = volume.coerceIn(0f, 1f)
+            val clampedRate = rate.coerceIn(0.5f, 1.8f)
+            val clampedPitch = pitch.coerceIn(0.5f, 2.0f)
+            val safeVoice = voiceName.ifBlank { "auto" }
             runOnUiThread {
                 if (!ttsReady) {
                     pendingTtsText = text
                     pendingTtsGender = gender
                     pendingTtsVolume = clampedVol
+                    pendingTtsRate = clampedRate
+                    pendingTtsPitch = clampedPitch
+                    pendingTtsVoiceName = safeVoice
                     return@runOnUiThread
                 }
-                speakInternal(text, gender, clampedVol)
+                speakInternal(text, gender, clampedVol, clampedRate, clampedPitch, safeVoice)
             }
         }
 
@@ -1286,19 +1360,65 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun speakInternal(text: String, gender: String, volume: Float) {
+    private fun speakInternal(
+        text: String,
+        gender: String,
+        volume: Float,
+        rate: Float,
+        pitch: Float,
+        voiceName: String
+    ) {
         runCatching {
+            val engine = tts ?: return@runCatching
+            val allVoices = runCatching { engine.voices }.getOrNull()
+            if (allVoices != null) {
+                if (voiceName.isNotBlank() && voiceName != "auto") {
+                    val exact = allVoices.firstOrNull { it.name == voiceName }
+                    if (exact != null) {
+                        runCatching { engine.voice = exact }
+                    }
+                } else {
+                    val jaVoices = allVoices.filter {
+                        it.locale?.language?.equals("ja", ignoreCase = true) == true
+                    }
+                    val picked = if (gender == "male") {
+                        jaVoices.firstOrNull {
+                            Regex("jad|male|man|otoya|ichiro|keita", RegexOption.IGNORE_CASE)
+                                .containsMatchIn(it.name)
+                        }
+                    } else {
+                        jaVoices.firstOrNull {
+                            Regex("jac|female|woman|kyoko|haruka|nanami", RegexOption.IGNORE_CASE)
+                                .containsMatchIn(it.name)
+                        }
+                    } ?: defaultJaVoice
+                    if (picked != null) {
+                        runCatching { engine.voice = picked }
+                    }
+                }
+            }
+
             val params = Bundle().apply {
                 putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
             }
-            tts?.setPitch(if (gender == "male") 0.85f else 1.08f)
-            tts?.setSpeechRate(1.05f)
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, params, "s5_tts_${System.currentTimeMillis()}")
+            engine.setPitch(pitch.coerceIn(0.5f, 2.0f))
+            engine.setSpeechRate(rate.coerceIn(0.5f, 1.8f))
+            engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "s5_tts_${System.currentTimeMillis()}")
         }
     }
 
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                runCatching {
+                    tts?.setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build()
+                    )
+                }
+            }
             val resJapan = tts?.setLanguage(Locale.JAPAN) ?: TextToSpeech.LANG_NOT_SUPPORTED
             var ok = resJapan != TextToSpeech.LANG_MISSING_DATA && resJapan != TextToSpeech.LANG_NOT_SUPPORTED
             if (!ok) {
@@ -1309,11 +1429,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
                 val fallback = tts?.setLanguage(Locale.getDefault()) ?: TextToSpeech.LANG_NOT_SUPPORTED
                 ok = fallback != TextToSpeech.LANG_MISSING_DATA && fallback != TextToSpeech.LANG_NOT_SUPPORTED
             }
+            if (ok) {
+                defaultJaVoice = runCatching { tts?.defaultVoice ?: tts?.voice }.getOrNull()
+            }
             ttsReady = ok
             val pending = pendingTtsText
             pendingTtsText = null
             if (ok && !pending.isNullOrBlank()) {
-                speakInternal(pending, pendingTtsGender, pendingTtsVolume)
+                speakInternal(
+                    pending,
+                    pendingTtsGender,
+                    pendingTtsVolume,
+                    pendingTtsRate,
+                    pendingTtsPitch,
+                    pendingTtsVoiceName
+                )
             }
         } else {
             ttsReady = false
